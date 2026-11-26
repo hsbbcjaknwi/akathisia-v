@@ -1,0 +1,1108 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32;
+
+namespace akathisia
+{
+    public static class AppMeta
+    {
+        public const string Name = "akathisia-v";
+        public const string Ver = "1.4";
+        public const string FileVer = "1.4.0.0";
+        public const string Author = "hsbbcjaknwi";
+        public const string BuildDate = "2026-11-26";
+    }
+
+    // ================= 配置 =================
+    public class Cfg
+    {
+        public int DeskW = 1920, DeskH = 1080, DeskHz = 220;
+        public int GameW = 1568, GameH = 1080, GameHz = 220;
+        public int PrepareW = 1280, PrepareH = 882, PrepareHz = 220, PrepareWaitMs = 2200;
+        public string GameProc = "VALORANT-Win64-Shipping";
+        public int PollMs = 500, VerifyMs = 1500, RetryCount = 2, CooldownSec = 90, DeviceSettleMs = 1200;
+        public int FocusMode = 1, FocusDebounceMs = 600, SettleMs = 1000;
+        public string DeviceMode = "keep";
+        public string DeviceInstanceId = "";
+        public int AutoStart = 0;
+        public int StartMinimized = 1;
+        public int StartGuard = 1;
+        public int NvBoost = 0; // 0=自动 1=强制强化 2=强制关闭
+
+        public static string Dir { get { return AppDomain.CurrentDomain.BaseDirectory; } }
+        public static string IniPath { get { return Path.Combine(Dir, "akathisia-v.ini"); } }
+        public static string LegacyIniPath { get { return Path.Combine(Dir, "akathisia.ini"); } }
+        public static string LogPath { get { return Path.Combine(Dir, "akathisia-v.log"); } }
+        public static bool Exists() { return File.Exists(IniPath) || File.Exists(LegacyIniPath); }
+
+        public static string SanitizeProcList(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string[] parts = raw.Split(new char[] { ',', ';', '|' }, StringSplitOptions.RemoveEmptyEntries);
+            List<string> clean = new List<string>();
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string p = parts[i].Trim();
+                if (p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) p = p.Substring(0, p.Length - 4).Trim();
+                if (p.Length == 0) continue;
+                bool dup = false;
+                for (int j = 0; j < clean.Count; j++)
+                    if (string.Equals(clean[j], p, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+                if (!dup) clean.Add(p);
+            }
+            return string.Join(",", clean.ToArray());
+        }
+
+        public void Sanitize()
+        {
+            DeskW = Clamp(DeskW, 320, 16384);
+            DeskH = Clamp(DeskH, 240, 16384);
+            DeskHz = Clamp(DeskHz, 24, 1000);
+            GameW = Clamp(GameW, 320, 16384);
+            GameH = Clamp(GameH, 240, 16384);
+            GameHz = Clamp(GameHz, 24, 1000);
+            PrepareW = Clamp(PrepareW, 0, 16384);
+            PrepareH = Clamp(PrepareH, 0, 16384);
+            PrepareHz = Clamp(PrepareHz, 0, 1000);
+            PrepareWaitMs = Clamp(PrepareWaitMs, 0, 10000);
+            PollMs = Clamp(PollMs, 100, 5000);
+            VerifyMs = Clamp(VerifyMs, 200, 10000);
+            RetryCount = Clamp(RetryCount, 0, 10);
+            CooldownSec = Clamp(CooldownSec, 5, 600);
+            DeviceSettleMs = Clamp(DeviceSettleMs, 0, 10000);
+            FocusMode = FocusMode != 0 ? 1 : 0;
+            FocusDebounceMs = Clamp(FocusDebounceMs, 100, 10000);
+            SettleMs = Clamp(SettleMs, 0, 15000);
+            NvBoost = Clamp(NvBoost, 0, 2);
+            AutoStart = AutoStart != 0 ? 1 : 0;
+            StartMinimized = StartMinimized != 0 ? 1 : 0;
+            StartGuard = StartGuard != 0 ? 1 : 0;
+            if (DeviceMode != "toggle" && DeviceMode != "disable") DeviceMode = "keep";
+            string sp = SanitizeProcList(GameProc);
+            if (sp.Length > 0) GameProc = sp;
+            if (DeviceInstanceId == null) DeviceInstanceId = "";
+        }
+
+        public static Cfg Load()
+        {
+            Cfg c = new Cfg();
+            string src = File.Exists(IniPath) ? IniPath : (File.Exists(LegacyIniPath) ? LegacyIniPath : null);
+            if (src == null) { c.Sanitize(); return c; }
+            string[] lines;
+            try { lines = File.ReadAllLines(src, Encoding.UTF8); } catch { c.Sanitize(); return c; }
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string s = lines[i].Trim();
+                if (s.Length == 0 || s[0] == '#' || s[0] == ';' || s[0] == '[') continue;
+                int p = s.IndexOf('=');
+                if (p <= 0) continue;
+                string k = s.Substring(0, p).Trim(), v = s.Substring(p + 1).Trim();
+                switch (k)
+                {
+                    case "DeskW": c.DeskW = I(v, c.DeskW); break;
+                    case "DeskH": c.DeskH = I(v, c.DeskH); break;
+                    case "DeskHz": c.DeskHz = I(v, c.DeskHz); break;
+                    case "GameW": c.GameW = I(v, c.GameW); break;
+                    case "GameH": c.GameH = I(v, c.GameH); break;
+                    case "GameHz": c.GameHz = I(v, c.GameHz); break;
+                    case "PrepareW": c.PrepareW = I(v, c.PrepareW); break;
+                    case "PrepareH": c.PrepareH = I(v, c.PrepareH); break;
+                    case "PrepareHz": c.PrepareHz = I(v, c.PrepareHz); break;
+                    case "PrepareWaitMs": c.PrepareWaitMs = I(v, c.PrepareWaitMs); break;
+                    case "GameProc": c.GameProc = v; break;
+                    case "PollMs": c.PollMs = I(v, c.PollMs); break;
+                    case "VerifyMs": c.VerifyMs = I(v, c.VerifyMs); break;
+                    case "RetryCount": c.RetryCount = I(v, c.RetryCount); break;
+                    case "CooldownSec": c.CooldownSec = I(v, c.CooldownSec); break;
+                    case "DeviceSettleMs": c.DeviceSettleMs = I(v, c.DeviceSettleMs); break;
+                    case "FocusMode": c.FocusMode = I(v, c.FocusMode); break;
+                    case "FocusDebounceMs": c.FocusDebounceMs = I(v, c.FocusDebounceMs); break;
+                    case "SettleMs": c.SettleMs = I(v, c.SettleMs); break;
+                    case "DeviceMode": c.DeviceMode = v.ToLower(); break;
+                    case "DeviceInstanceId": c.DeviceInstanceId = v; break;
+                    case "AutoStart": c.AutoStart = I(v, c.AutoStart); break;
+                    case "StartMinimized": c.StartMinimized = I(v, c.StartMinimized); break;
+                    case "StartGuard": c.StartGuard = I(v, c.StartGuard); break;
+                    case "NvBoost": c.NvBoost = I(v, c.NvBoost); break;
+                }
+            }
+            c.Sanitize();
+            return c;
+        }
+
+        public void Save()
+        {
+            Sanitize();
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("# akathisia-v 配置");
+            sb.AppendLine();
+            sb.AppendLine("[显示]");
+            sb.AppendLine("DeskW=" + DeskW);
+            sb.AppendLine("DeskH=" + DeskH);
+            sb.AppendLine("DeskHz=" + DeskHz);
+            sb.AppendLine("GameW=" + GameW);
+            sb.AppendLine("GameH=" + GameH);
+            sb.AppendLine("GameHz=" + GameHz);
+            sb.AppendLine("PrepareW=" + PrepareW);
+            sb.AppendLine("PrepareH=" + PrepareH);
+            sb.AppendLine("PrepareHz=" + PrepareHz);
+            sb.AppendLine("PrepareWaitMs=" + PrepareWaitMs);
+            sb.AppendLine();
+            sb.AppendLine("[行为]");
+            sb.AppendLine("FocusMode=" + FocusMode);
+            sb.AppendLine("FocusDebounceMs=" + FocusDebounceMs);
+            sb.AppendLine("SettleMs=" + SettleMs);
+            sb.AppendLine("PollMs=" + PollMs);
+            sb.AppendLine("VerifyMs=" + VerifyMs);
+            sb.AppendLine("RetryCount=" + RetryCount);
+            sb.AppendLine("CooldownSec=" + CooldownSec);
+            sb.AppendLine("GameProc=" + GameProc);
+            sb.AppendLine();
+            sb.AppendLine("[设备]");
+            sb.AppendLine("DeviceMode=" + DeviceMode);
+            sb.AppendLine("DeviceInstanceId=" + DeviceInstanceId);
+            sb.AppendLine("DeviceSettleMs=" + DeviceSettleMs);
+            sb.AppendLine();
+            sb.AppendLine("[启动]");
+            sb.AppendLine("AutoStart=" + AutoStart);
+            sb.AppendLine("StartMinimized=" + StartMinimized);
+            sb.AppendLine("StartGuard=" + StartGuard);
+            sb.AppendLine("NvBoost=" + NvBoost);
+            try { File.WriteAllText(IniPath, sb.ToString(), new UTF8Encoding(true)); } catch { }
+        }
+
+        static int I(string s, int def)
+        {
+            int r;
+            return int.TryParse(s, out r) ? r : def;
+        }
+
+        static int Clamp(int v, int min, int max)
+        {
+            if (v < min) return min;
+            if (v > max) return max;
+            return v;
+        }
+    }
+
+    // ================= 日志 =================
+    public static class Log
+    {
+        const long MaxBytes = 512 * 1024;
+        static readonly object lk = new object();
+        public static event Action<string> Line;
+
+        public static void W(string s)
+        {
+            string line = DateTime.Now.ToString("HH:mm:ss.fff") + "  " + s;
+            lock (lk)
+            {
+                try
+                {
+                    FileInfo fi = new FileInfo(Cfg.LogPath);
+                    if (fi.Exists && fi.Length > MaxBytes)
+                    {
+                        string old = Cfg.LogPath + ".old";
+                        if (File.Exists(old)) File.Delete(old);
+                        File.Move(Cfg.LogPath, old);
+                    }
+                    File.AppendAllText(Cfg.LogPath, line + Environment.NewLine, Encoding.UTF8);
+                }
+                catch { }
+            }
+            Action<string> h = Line;
+            if (h != null) { try { h(line); } catch { } }
+        }
+
+        public static string Tail(int n)
+        {
+            lock (lk)
+            {
+                try
+                {
+                    if (!File.Exists(Cfg.LogPath)) return "";
+                    string[] all = File.ReadAllLines(Cfg.LogPath, Encoding.UTF8);
+                    int start = Math.Max(0, all.Length - n);
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = start; i < all.Length; i++) sb.AppendLine(all[i]);
+                    return sb.ToString();
+                }
+                catch { return ""; }
+            }
+        }
+    }
+
+    // ================= 显示 =================
+    public struct Mode { public int W, H, Hz; }
+
+    public static class Disp
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct DEVMODE
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public ushort dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+            public uint dmFields;
+            public int dmPositionX, dmPositionY;
+            public uint dmDisplayOrientation, dmDisplayFixedOutput;
+            public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public ushort dmLogPixels;
+            public uint dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+            public uint dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "EnumDisplaySettingsExW")]
+        static extern bool EnumDisplaySettingsEx(string dev, int mode, ref DEVMODE dm, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "ChangeDisplaySettingsExW")]
+        static extern int ChangeDisplaySettingsEx(string dev, ref DEVMODE dm, IntPtr hwnd, uint flags, IntPtr param);
+
+        public static bool Current(out Mode m)
+        {
+            m = new Mode();
+            DEVMODE d = new DEVMODE();
+            d.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+            if (!EnumDisplaySettingsEx(null, -1, ref d, 0)) return false;
+            m.W = (int)d.dmPelsWidth; m.H = (int)d.dmPelsHeight; m.Hz = (int)d.dmDisplayFrequency;
+            return true;
+        }
+
+        public static string CurrentText()
+        {
+            Mode m;
+            if (!Current(out m)) return "未知";
+            return m.W + "x" + m.H + "@" + m.Hz;
+        }
+
+        public static List<Mode> All()
+        {
+            List<Mode> list = new List<Mode>();
+            HashSet<string> seen = new HashSet<string>();
+            for (int i = 0; ; i++)
+            {
+                DEVMODE d = new DEVMODE();
+                d.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                if (!EnumDisplaySettingsEx(null, i, ref d, 0)) break;
+                if (d.dmBitsPerPel != 32) continue;
+                string key = d.dmPelsWidth + "x" + d.dmPelsHeight + "@" + d.dmDisplayFrequency;
+                if (!seen.Add(key)) continue;
+                Mode m; m.W = (int)d.dmPelsWidth; m.H = (int)d.dmPelsHeight; m.Hz = (int)d.dmDisplayFrequency;
+                list.Add(m);
+            }
+            list.Sort(delegate(Mode a, Mode b)
+            {
+                if (a.W != b.W) return b.W.CompareTo(a.W);
+                if (a.H != b.H) return b.H.CompareTo(a.H);
+                return b.Hz.CompareTo(a.Hz);
+            });
+            return list;
+        }
+
+        public static bool Exists(int w, int h, int hz)
+        {
+            List<Mode> all = All();
+            for (int i = 0; i < all.Count; i++)
+                if (all[i].W == w && all[i].H == h && all[i].Hz == hz) return true;
+            return false;
+        }
+
+        static bool Find(int w, int h, int hz, out DEVMODE result, out bool exact)
+        {
+            result = new DEVMODE();
+            DEVMODE fb = new DEVMODE();
+            bool hasFb = false;
+            exact = false;
+            for (int i = 0; ; i++)
+            {
+                DEVMODE d = new DEVMODE();
+                d.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                if (!EnumDisplaySettingsEx(null, i, ref d, 0)) break;
+                if (d.dmBitsPerPel != 32) continue;
+                if ((int)d.dmPelsWidth != w || (int)d.dmPelsHeight != h) continue;
+                if ((int)d.dmDisplayFrequency == hz) { result = d; exact = true; return true; }
+                if (!hasFb || (int)d.dmDisplayFrequency > (int)fb.dmDisplayFrequency) { fb = d; hasFb = true; }
+            }
+            if (hasFb) { result = fb; return true; }
+            return false;
+        }
+
+        public static bool Apply(int w, int h, int hz)
+        {
+            Mode applied;
+            int rc;
+            return Apply(w, h, hz, out applied, out rc);
+        }
+
+        public static bool Apply(int w, int h, int hz, out Mode applied, out int rc)
+        {
+            applied = new Mode { W = w, H = h, Hz = hz };
+            rc = -2;
+            DEVMODE d;
+            bool exact;
+            if (!Find(w, h, hz, out d, out exact)) return false;
+            applied.W = (int)d.dmPelsWidth;
+            applied.H = (int)d.dmPelsHeight;
+            applied.Hz = (int)d.dmDisplayFrequency;
+            d.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+            d.dmFields = 0x40000 | 0x80000 | 0x100000 | 0x400000;
+            rc = ChangeDisplaySettingsEx(null, ref d, IntPtr.Zero, 0, IntPtr.Zero);
+            return rc == 0;
+        }
+
+        public static string DescribeErr(int rc)
+        {
+            if (rc == 0) return "成功";
+            if (rc == 1) return "需要重启生效 (1)";
+            if (rc == -1) return "驱动拒绝/失败 (-1)";
+            if (rc == -2) return "模式不受支持 (-2)";
+            if (rc == -3) return "无法写入注册表 (-3)";
+            if (rc == -4) return "参数无效 (-4)";
+            return "错误码 " + rc;
+        }
+
+        public static bool IsAt(int w, int h, int hz)
+        {
+            Mode m;
+            if (!Current(out m)) return false;
+            return m.W == w && m.H == h && m.Hz == hz;
+        }
+    }
+
+    // ================= SetupAPI 共享原生封装 =================
+    internal static class SetupApi
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SP_DEVINFO_DATA
+        {
+            public uint cbSize; public Guid ClassGuid; public uint DevInst; public IntPtr Reserved;
+        }
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "SetupDiGetClassDevsW")]
+        public static extern IntPtr GetClassDevs(ref Guid g, IntPtr e, IntPtr p, uint f);
+        [DllImport("setupapi.dll", SetLastError = true, EntryPoint = "SetupDiEnumDeviceInfo")]
+        public static extern bool EnumDeviceInfo(IntPtr s, uint i, ref SP_DEVINFO_DATA d);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "SetupDiGetDeviceInstanceIdW")]
+        public static extern bool GetDeviceInstanceId(IntPtr s, ref SP_DEVINFO_DATA d, StringBuilder id, int n, out int req);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "SetupDiGetDeviceRegistryPropertyW")]
+        public static extern bool GetDeviceRegistryProperty(IntPtr s, ref SP_DEVINFO_DATA d, uint prop, out uint type, byte[] buf, int size, out int req);
+        [DllImport("setupapi.dll", EntryPoint = "SetupDiDestroyDeviceInfoList")]
+        public static extern bool DestroyDeviceInfoList(IntPtr s);
+    }
+
+    // ================= 设备节点 =================
+    public static class Dev
+    {
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, EntryPoint = "CM_Locate_DevNodeW")]
+        static extern uint CM_Locate_DevNode(out uint dev, string id, uint flags);
+        [DllImport("cfgmgr32.dll")]
+        static extern uint CM_Disable_DevNode(uint dev, uint flags);
+        [DllImport("cfgmgr32.dll")]
+        static extern uint CM_Enable_DevNode(uint dev, uint flags);
+        [DllImport("cfgmgr32.dll")]
+        static extern uint CM_Get_DevNode_Status(out uint status, out uint problem, uint dev, uint flags);
+
+        public static List<string> AllMonitors()
+        {
+            List<string> ids = new List<string>();
+            Guid g = new Guid("4d36e96e-e325-11ce-bfc1-08002be10318");
+            IntPtr set = SetupApi.GetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x2);
+            if (set == IntPtr.Zero || set == new IntPtr(-1)) return ids;
+            try
+            {
+                uint i = 0;
+                while (true)
+                {
+                    SetupApi.SP_DEVINFO_DATA d = new SetupApi.SP_DEVINFO_DATA();
+                    d.cbSize = (uint)Marshal.SizeOf(typeof(SetupApi.SP_DEVINFO_DATA));
+                    if (!SetupApi.EnumDeviceInfo(set, i, ref d)) break;
+                    StringBuilder sb = new StringBuilder(512);
+                    int need;
+                    if (SetupApi.GetDeviceInstanceId(set, ref d, sb, 512, out need) && sb.Length > 0)
+                        ids.Add(sb.ToString());
+                    i++;
+                }
+            }
+            finally { SetupApi.DestroyDeviceInfoList(set); }
+            return ids;
+        }
+
+        public static string FindMonitor(string configured)
+        {
+            if (configured != null && configured.Trim().Length > 0) return configured.Trim();
+            List<string> all = AllMonitors();
+            if (all.Count == 0) return null;
+            for (int i = 0; i < all.Count; i++)
+                if (Problem(all[i]) == 22) return all[i];
+            return all[0];
+        }
+
+        public static uint Problem(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return 0;
+            uint dev;
+            if (CM_Locate_DevNode(out dev, id, 0) != 0) return 0;
+            uint st, pb;
+            if (CM_Get_DevNode_Status(out st, out pb, dev, 0) != 0) return 0;
+            return pb;
+        }
+
+        public static bool Disable(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return false;
+            uint dev;
+            if (CM_Locate_DevNode(out dev, id, 0) != 0) return false;
+            return CM_Disable_DevNode(dev, 0) == 0;
+        }
+
+        public static bool Enable(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return false;
+            uint dev;
+            if (CM_Locate_DevNode(out dev, id, 0) != 0) return false;
+            return CM_Enable_DevNode(dev, 0) == 0;
+        }
+    }
+
+    // ================= 显卡 =================
+    public static class Gpu
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct DISPLAY_DEVICE
+        {
+            public int cb;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+            public int StateFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+        }
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "EnumDisplayDevicesW")]
+        static extern bool EnumDisplayDevices(string dev, uint i, ref DISPLAY_DEVICE dd, uint flags);
+
+        static List<string> cards = null;
+        static string cached = null;
+
+        // 枚举 PnP 里所有显示适配器（含没接显示器的独显）
+        public static List<string> Cards()
+        {
+            if (cards != null) return cards;
+            List<string> list = new List<string>();
+            try
+            {
+                Guid g = new Guid("4d36e968-e325-11ce-bfc1-08002be10318");
+                IntPtr set = SetupApi.GetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x2);
+                if (set == IntPtr.Zero || set == new IntPtr(-1)) { cards = list; return cards; }
+                try
+                {
+                    uint i = 0;
+                    while (true)
+                    {
+                        SetupApi.SP_DEVINFO_DATA d = new SetupApi.SP_DEVINFO_DATA();
+                        d.cbSize = (uint)Marshal.SizeOf(typeof(SetupApi.SP_DEVINFO_DATA));
+                        if (!SetupApi.EnumDeviceInfo(set, i, ref d)) break;
+                        byte[] buf = new byte[1024];
+                        uint type; int req;
+                        if (SetupApi.GetDeviceRegistryProperty(set, ref d, 0, out type, buf, 1024, out req) && req > 2)
+                        {
+                            string s = Encoding.Unicode.GetString(buf, 0, req - 2);
+                            if (s.Length > 0) list.Add(s);
+                        }
+                        i++;
+                    }
+                }
+                finally { SetupApi.DestroyDeviceInfoList(set); }
+            }
+            catch { }
+            cards = list;
+            return cards;
+        }
+
+        public static bool HasNvidiaCard()
+        {
+            List<string> cs = Cards();
+            for (int i = 0; i < cs.Count; i++)
+                if (cs[i].IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
+        }
+
+        public static string Name()
+        {
+            if (cached != null) return cached;
+            try
+            {
+                DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                dd.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                if (EnumDisplayDevices(null, 0, ref dd, 0) && !string.IsNullOrEmpty(dd.DeviceString))
+                {
+                    cached = dd.DeviceString;
+                    return cached;
+                }
+            }
+            catch { }
+            cached = "未知";
+            return cached;
+        }
+
+        public static bool IsNvidia() { return Name().IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0; }
+        public static bool IsAmd()
+        {
+            string s = Name();
+            return s.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0
+                || s.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+        public static bool IsIntel() { return Name().IndexOf("Intel", StringComparison.OrdinalIgnoreCase) >= 0; }
+        public static string Vendor()
+        {
+            if (IsNvidia()) return "NVIDIA";
+            if (IsAmd()) return "AMD";
+            if (IsIntel()) return "Intel";
+            return "未知";
+        }
+
+        public static bool Standard(int w, int h)
+        {
+            if (w == 1920 && (h == 1080 || h == 1200 || h == 1440)) return true;
+            if (w == 1680 && h == 1050) return true;
+            if (w == 1600 && (h == 1200 || h == 900)) return true;
+            if (w == 1440 && (h == 1080 || h == 900)) return true;
+            if (w == 1400 && h == 1050) return true;
+            if ((w == 1366 || w == 1360) && h == 768) return true;
+            if (w == 1280 && (h == 1024 || h == 960 || h == 720)) return true;
+            if (w == 1152 && h == 864) return true;
+            if (w == 1024 && h == 768) return true;
+            if (w == 800 && h == 600) return true;
+            if (w == 640 && h == 480) return true;
+            return false;
+        }
+
+        public static bool NeedsBoost(int w, int h, int nv)
+        {
+            if (nv == 2) return false;
+            if (nv == 1) return true;
+            return IsNvidia() && !Standard(w, h);
+        }
+
+        public static string BoostModeText(int nv)
+        {
+            if (nv == 1) return "强制强化";
+            if (nv == 2) return "强制关闭";
+            return "自动";
+        }
+
+        public static string Describe() { return Name() + " (" + Vendor() + ")"; }
+    }
+
+    // ================= 进程 / 前台 =================
+    public static class Proc
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct PROCESSENTRY32W
+        {
+            public uint dwSize, cntUsage, th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID, cntThreads, th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+        }
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32FirstW")]
+        static extern bool Process32First(IntPtr s, ref PROCESSENTRY32W p);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32NextW")]
+        static extern bool Process32Next(IntPtr s, ref PROCESSENTRY32W p);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "QueryFullProcessImageNameW")]
+        static extern bool QueryFullProcessImageName(IntPtr hProc, uint flags, StringBuilder exeName, ref int size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetExitCodeProcess(IntPtr hProc, out uint code);
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr h);
+        [DllImport("user32.dll")]
+        static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+
+        const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        const uint STILL_ACTIVE = 259;
+
+        static string[] SplitSpec(string spec)
+        {
+            if (string.IsNullOrEmpty(spec)) return new string[0];
+            string[] raw = spec.Split(new char[] { ',', ';', '|' }, StringSplitOptions.RemoveEmptyEntries);
+            List<string> list = new List<string>();
+            for (int i = 0; i < raw.Length; i++)
+            {
+                string s = raw[i].Trim();
+                if (s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) s = s.Substring(0, s.Length - 4).Trim();
+                if (s.Length > 0) list.Add(s);
+            }
+            return list.ToArray();
+        }
+
+        static bool Matches(string exeNoExt, string[] targets)
+        {
+            if (string.IsNullOrEmpty(exeNoExt)) return false;
+            for (int i = 0; i < targets.Length; i++)
+                if (string.Equals(exeNoExt, targets[i], StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        public static string NameNoExtOfPid(uint pid)
+        {
+            if (pid == 0) return "";
+            IntPtr hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (hp != IntPtr.Zero)
+            {
+                try
+                {
+                    StringBuilder sb = new StringBuilder(512);
+                    int len = sb.Capacity;
+                    if (QueryFullProcessImageName(hp, 0, sb, ref len) && len > 0)
+                    {
+                        string fn = Path.GetFileNameWithoutExtension(sb.ToString());
+                        if (!string.IsNullOrEmpty(fn)) return fn;
+                    }
+                }
+                finally { CloseHandle(hp); }
+            }
+            string full = NameOfPid(pid);
+            if (full == "?" || full == "(无)") return "";
+            return full.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? full.Substring(0, full.Length - 4) : full;
+        }
+
+        public static bool IsAlive(uint pid)
+        {
+            if (pid == 0) return false;
+            IntPtr hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (hp == IntPtr.Zero) return false;
+            try
+            {
+                uint code;
+                return GetExitCodeProcess(hp, out code) && code == STILL_ACTIVE;
+            }
+            finally { CloseHandle(hp); }
+        }
+
+        public static uint PidOf(string spec)
+        {
+            string[] targets = SplitSpec(spec);
+            if (targets.Length == 0) return 0;
+            IntPtr snap = CreateToolhelp32Snapshot(0x2, 0);
+            if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return 0;
+            try
+            {
+                PROCESSENTRY32W pe = new PROCESSENTRY32W();
+                pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                if (!Process32First(snap, ref pe)) return 0;
+                do
+                {
+                    string n = pe.szExeFile;
+                    if (n == null) continue;
+                    if (n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) n = n.Substring(0, n.Length - 4);
+                    if (Matches(n, targets)) return pe.th32ProcessID;
+                }
+                while (Process32Next(snap, ref pe));
+            }
+            finally { CloseHandle(snap); }
+            return 0;
+        }
+
+        public static bool IsForeground(uint pid)
+        {
+            if (pid == 0) return false;
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            uint fp;
+            GetWindowThreadProcessId(fg, out fp);
+            return fp == pid;
+        }
+
+        public static bool IsForegroundMatch(string spec, out uint fgPid)
+        {
+            fgPid = 0;
+            string[] targets = SplitSpec(spec);
+            if (targets.Length == 0) return false;
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            GetWindowThreadProcessId(fg, out fgPid);
+            if (fgPid == 0) return false;
+            string name = NameNoExtOfPid(fgPid);
+            return Matches(name, targets);
+        }
+
+        public static string NameOfPid(uint pid)
+        {
+            if (pid == 0) return "(无)";
+            IntPtr snap = CreateToolhelp32Snapshot(0x2, 0);
+            if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return "?";
+            try
+            {
+                PROCESSENTRY32W pe = new PROCESSENTRY32W();
+                pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                if (Process32First(snap, ref pe))
+                {
+                    do { if (pe.th32ProcessID == pid) return pe.szExeFile; }
+                    while (Process32Next(snap, ref pe));
+                }
+            }
+            finally { CloseHandle(snap); }
+            return "?";
+        }
+
+        public static string ForegroundText()
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return "(无前台窗口)";
+            uint pid;
+            GetWindowThreadProcessId(fg, out pid);
+            string n = NameNoExtOfPid(pid);
+            return (n.Length > 0 ? n : NameOfPid(pid)) + " (pid=" + pid + ")";
+        }
+    }
+
+    // ================= 开机自启 =================
+    public static class AutoRun
+    {
+        const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string Name = "akathisia-v";
+
+        public static bool IsOn()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Key, false))
+                {
+                    if (k == null) return false;
+                    string v = k.GetValue(Name) as string;
+                    return !string.IsNullOrEmpty(v) && v.IndexOf("akathisia", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+            }
+            catch { return false; }
+        }
+
+        public static bool Set(bool on)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Key, true))
+                {
+                    if (k == null) return false;
+                    k.DeleteValue("akathisia", false);
+                    if (on)
+                        k.SetValue(Name, "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\" --minimized");
+                    else
+                        k.DeleteValue(Name, false);
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+    }
+
+    // ================= 引擎 =================
+    public class Engine
+    {
+        public Cfg C;
+        readonly ManualResetEvent stopEvent = new ManualResetEvent(false);
+        Thread th;
+        volatile bool stop;
+        public volatile bool InGameMode;
+        public volatile string LastAction = "";
+        public event Action Changed;
+
+        Mode activeGameMode;
+        bool hasActiveGameMode;
+
+        public Engine(Cfg c) { C = c; }
+
+        void Fire() { Action h = Changed; if (h != null) { try { h(); } catch { } } }
+
+        bool WaitMs(int ms)
+        {
+            if (ms <= 0) return stop;
+            return stopEvent.WaitOne(ms);
+        }
+
+        public void Start()
+        {
+            Stop();
+            stop = false;
+            stopEvent.Reset();
+            th = new Thread(Loop);
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        public void Stop()
+        {
+            stop = true;
+            stopEvent.Set();
+            Thread t = th;
+            th = null;
+            if (t != null)
+            {
+                try { t.Join(2500); } catch { }
+            }
+            if (InGameMode)
+            {
+                InGameMode = false;
+                Fire();
+            }
+        }
+
+        public void Restart()
+        {
+            Stop();
+            Start();
+        }
+
+        void Loop()
+        {
+            Cfg cfg = C;
+            Log.W("引擎启动 | 桌面 " + cfg.DeskW + "x" + cfg.DeskH + "@" + cfg.DeskHz + " | 游戏 " + cfg.GameW + "x" + cfg.GameH + "@" + cfg.GameHz);
+            Log.W("设备策略 " + cfg.DeviceMode + " | 焦点模式 " + cfg.FocusMode + " | 进程 " + cfg.GameProc);
+            Log.W("显卡 " + Gpu.Describe() + " | 游戏模式 " + cfg.GameW + "x" + cfg.GameH + (Gpu.Standard(cfg.GameW, cfg.GameH) ? " · 标准模式" : " · 非标准模式"));
+            if (Gpu.NeedsBoost(cfg.GameW, cfg.GameH, cfg.NvBoost))
+                Log.W("强化切换已启用（" + (cfg.NvBoost == 1 ? "手动强制" : "N 卡自动") + " · 引导 3000ms + 4 次重试 + 二次校验）");
+
+            bool inGame = false;
+            int debounce = 0, strikes = 0;
+            uint cachedPid = 0;
+            DateTime settle = DateTime.MinValue, cool = DateTime.MinValue;
+            int needTicks = Math.Max(1, cfg.FocusDebounceMs / Math.Max(100, cfg.PollMs));
+
+            while (!stop)
+            {
+                cfg = C;
+                try
+                {
+                    bool alive;
+                    bool want;
+                    if (cfg.FocusMode != 0)
+                    {
+                        uint fgPid;
+                        bool fgMatch = Proc.IsForegroundMatch(cfg.GameProc, out fgPid);
+                        if (fgMatch)
+                        {
+                            cachedPid = fgPid;
+                            alive = true;
+                            want = true;
+                        }
+                        else
+                        {
+                            want = false;
+                            alive = cachedPid != 0 && Proc.IsAlive(cachedPid);
+                            if (!alive) cachedPid = 0;
+                        }
+                    }
+                    else
+                    {
+                        if (cachedPid == 0 || !Proc.IsAlive(cachedPid))
+                            cachedPid = Proc.PidOf(cfg.GameProc);
+                        alive = cachedPid != 0;
+                        want = alive;
+                    }
+
+                    if (want != inGame)
+                    {
+                        debounce++;
+                        DateTime now = DateTime.UtcNow;
+                        if (debounce >= needTicks && now >= settle && now >= cool)
+                        {
+                            if (!want && cfg.FocusMode != 0 && cachedPid == 0)
+                            {
+                                // 再次确认是否进程已退出还是仅失焦
+                                cachedPid = Proc.PidOf(cfg.GameProc);
+                                alive = cachedPid != 0;
+                            }
+                            LastAction = want ? (inGame ? "焦点回到游戏" : "进入游戏") : (alive ? "切出游戏" : "游戏退出");
+                            Log.W("动作: " + LastAction);
+                            bool ok = want ? EnterGame(cfg) : ExitGame(cfg);
+                            if (stop) break;
+                            if (ok) { inGame = want; InGameMode = want; strikes = 0; }
+                            else
+                            {
+                                strikes++;
+                                Log.W("切换失败 " + strikes + "/" + (cfg.RetryCount + 1));
+                                if (strikes > cfg.RetryCount)
+                                {
+                                    cool = DateTime.UtcNow.AddSeconds(cfg.CooldownSec);
+                                    strikes = 0;
+                                    Log.W("冷静 " + cfg.CooldownSec + " 秒");
+                                }
+                            }
+                            debounce = 0;
+                            settle = DateTime.UtcNow.AddMilliseconds(cfg.SettleMs);
+                            Fire();
+                        }
+                    }
+                    else
+                    {
+                        debounce = 0;
+                    }
+
+                    Mode target = hasActiveGameMode ? activeGameMode : new Mode { W = cfg.GameW, H = cfg.GameH, Hz = cfg.GameHz };
+                    if (inGame && !Disp.IsAt(target.W, target.H, target.Hz) && DateTime.UtcNow >= settle)
+                    {
+                        Log.W("模式被外部改动: " + Disp.CurrentText() + "，重新应用");
+                        ApplyGame(cfg);
+                        settle = DateTime.UtcNow.AddMilliseconds(cfg.SettleMs);
+                        Fire();
+                    }
+                }
+                catch (Exception ex) { Log.W("循环异常: " + ex.Message); }
+                if (WaitMs(cfg.PollMs)) break;
+            }
+            InGameMode = false;
+            Log.W("引擎停止");
+        }
+
+        bool ApplyGame(Cfg cfg)
+        {
+            if (stop) return false;
+            bool boost = Gpu.NeedsBoost(cfg.GameW, cfg.GameH, cfg.NvBoost);
+            int wait = cfg.PrepareWaitMs;
+            int verify = cfg.VerifyMs;
+            int retries = cfg.RetryCount;
+            if (boost)
+            {
+                if (wait < 3000) wait = 3000;
+                if (verify < 1500) verify = 1500;
+                if (retries < 3) retries = 3;
+            }
+
+            // 引导：先切一个驱动认得的模式，逼显示器重新锁信号
+            if (cfg.PrepareW > 0 && Disp.Exists(cfg.PrepareW, cfg.PrepareH, cfg.PrepareHz))
+            {
+                if (stop) return false;
+                if (Disp.Apply(cfg.PrepareW, cfg.PrepareH, cfg.PrepareHz))
+                {
+                    Log.W("引导 -> " + cfg.PrepareW + "x" + cfg.PrepareH + "@" + cfg.PrepareHz + (boost ? "（N 卡强化 " + wait + "ms）" : ""));
+                    if (WaitMs(wait)) return false;
+                }
+            }
+
+            for (int i = 0; i <= retries; i++)
+            {
+                if (stop) return false;
+                Mode applied;
+                int rc;
+                if (!Disp.Apply(cfg.GameW, cfg.GameH, cfg.GameHz, out applied, out rc))
+                {
+                    Log.W("无法应用游戏模式: " + Disp.DescribeErr(rc));
+                    return false;
+                }
+                if (applied.Hz != cfg.GameHz)
+                    Log.W("提示: 未找到 " + cfg.GameHz + "Hz，已回退到 " + applied.W + "x" + applied.H + "@" + applied.Hz);
+
+                if (WaitMs(verify)) return false;
+                if (!Disp.IsAt(applied.W, applied.H, applied.Hz))
+                {
+                    Log.W("校验未过 " + Disp.CurrentText() + "，重试 " + (i + 1));
+                }
+                else
+                {
+                    if (boost)
+                    {
+                        if (WaitMs(1200)) return false;
+                        if (!Disp.IsAt(applied.W, applied.H, applied.Hz))
+                        {
+                            Log.W("模式被回滚 " + Disp.CurrentText() + "，重试 " + (i + 1));
+                            continue;
+                        }
+                    }
+                    activeGameMode = applied;
+                    hasActiveGameMode = true;
+                    Log.W("已切到游戏模式 " + Disp.CurrentText() + (boost ? "（强化校验通过）" : ""));
+                    return true;
+                }
+                if (WaitMs(300 + i * 350)) return false;
+            }
+
+            if (boost)
+                Log.W("N 卡非标准分辨率连续失败 —— 建议在 NVIDIA 控制面板为 " + cfg.GameW + "x" + cfg.GameH + " 创建自定义分辨率，或改用 1440x1080");
+            return false;
+        }
+
+        bool EnterGame(Cfg cfg)
+        {
+            Mode cur;
+            if (!Disp.Current(out cur)) return false;
+            bool did = false;
+            string id = Dev.FindMonitor(cfg.DeviceInstanceId);
+            bool already = Dev.Problem(id) == 22;
+            if (already && (cfg.DeviceMode == "toggle" || cfg.DeviceMode == "disable"))
+                Log.W("监视器本来就是禁用状态，不再重复操作");
+            if (!already && (cfg.DeviceMode == "toggle" || cfg.DeviceMode == "disable"))
+            {
+                if (Dev.Disable(id))
+                {
+                    did = true;
+                    Log.W("已禁用监视器设备");
+                    if (WaitMs(cfg.DeviceSettleMs))
+                    {
+                        Dev.Enable(id);
+                        return false;
+                    }
+                }
+            }
+            if (ApplyGame(cfg)) return true;
+            if (did)
+            {
+                Dev.Enable(id);
+                Thread.Sleep(Math.Min(cfg.DeviceSettleMs, 800));
+            }
+            Disp.Apply(cur.W, cur.H, cur.Hz);
+            return false;
+        }
+
+        bool ExitGame(Cfg cfg)
+        {
+            hasActiveGameMode = false;
+            if (cfg.DeviceMode == "toggle")
+            {
+                string id = Dev.FindMonitor(cfg.DeviceInstanceId);
+                if (id != null && Dev.Problem(id) == 22 && Dev.Enable(id))
+                {
+                    Log.W("已重新启用监视器设备");
+                    if (WaitMs(cfg.DeviceSettleMs)) return false;
+                }
+            }
+            Mode applied = new Mode { W = cfg.DeskW, H = cfg.DeskH, Hz = cfg.DeskHz };
+            int rc = 0;
+            for (int i = 0; i <= cfg.RetryCount; i++)
+            {
+                if (stop) return false;
+                if (Disp.Apply(cfg.DeskW, cfg.DeskH, cfg.DeskHz, out applied, out rc)) break;
+                if (WaitMs(500)) return false;
+            }
+            Log.W("已恢复桌面 " + Disp.CurrentText() + (rc != 0 ? " (" + Disp.DescribeErr(rc) + ")" : ""));
+            return Disp.IsAt(applied.W, applied.H, applied.Hz);
+        }
+
+        public void RestoreNow()
+        {
+            hasActiveGameMode = false;
+            InGameMode = false;
+            Cfg cfg = C;
+            if (cfg.DeviceMode == "toggle")
+            {
+                string id = Dev.FindMonitor(cfg.DeviceInstanceId);
+                if (id != null && Dev.Problem(id) == 22 && Dev.Enable(id))
+                    Log.W("已重新启用监视器设备");
+            }
+            Mode applied;
+            int rc;
+            if (Disp.Apply(cfg.DeskW, cfg.DeskH, cfg.DeskHz, out applied, out rc))
+                Log.W("手动恢复 -> " + Disp.CurrentText());
+            else
+                Log.W("手动恢复失败: " + Disp.DescribeErr(rc));
+            Fire();
+        }
+    }
+}

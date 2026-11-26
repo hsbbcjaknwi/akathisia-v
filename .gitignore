@@ -1,0 +1,10 @@
+*.log
+*.log.old
+*.ini
+*.exe
+backup/
+dist/
+shot_*.png
+akathisia.ico
+*.user
+*.suo
