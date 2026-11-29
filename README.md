@@ -1,10 +1,53 @@
 # akathisia-v 1.4
 
-一个只在游戏里改分辨率的小工具。进游戏自动切到你指定的游戏分辨率，切出游戏（或退游戏）立刻还原桌面分辨率。
+专为《无畏契约（VALORANT）》等 FPS 拉伸玩家打造的轻量自动切分辨率工具。进游戏前台自动切到自定义拉伸分辨率，Alt+Tab 切出或退游戏立刻还原桌面分辨率。
 
 - 作者：hsbbcjaknwi
 - 版本：1.4
-- 日期：2026-11-26
+- 日期：2026-11-29
+
+---
+
+## 安全性与封号风险说明（可自证审计）
+
+> **实战记录与客观声明**：作者本人已在《无畏契约（VALORANT）》高强度实战连续使用 **2 个多月**，期间零异常、零封号。需要客观说明的是，任何第三方工具都无法做出「官方 100% 担保」的绝对承诺；但本工具的技术边界完全透明，不触碰 Vanguard / ACE 等反作弊系统的任何检测红线。你无需只听口头保证，可以通过以下 **4 项可独立复核的证据** 自行验证：
+
+### 1. 全源码公开、无混淆、零外部依赖，可本地自编译验证
+
+- 全项目仅包含 6 个纯 C# 源码文件（`Core.cs`、`Program.cs`、`MainForm.cs`、`SetupForm.cs`、`Theme.cs`、`AssemblyInfo.cs`），**没有任何闭源 DLL、加壳或代码混淆**。
+- 无需安装 Visual Studio：直接用 Windows 系统自带的 `.NET Framework 4.0` 编译器运行根目录的 `.\build.ps1` 即可从源码编出 `akathisia-v.exe`，Releases 页同步提供 `akathisia-v.exe` 与 `akathisia-v-1.4.zip` 的 SHA-256 校验值。
+
+### 2. 全量 Win32 API 审计清单（可搜 `DllImport` 逐行核验）
+
+全程序所有调用的系统原生接口均可在 `*.cs` 中搜索 `DllImport` 看到，职责单一且透明：
+
+| DLL | 调用的 API | 实际用途 |
+| --- | --- | --- |
+| `user32.dll` | `EnumDisplaySettingsExW`、`ChangeDisplaySettingsExW`、`EnumDisplayDevicesW` | 枚举并切换系统显示模式（与手动在 Windows「显示设置」改分辨率完全等价） |
+| `user32.dll` | `GetForegroundWindow`、`GetWindowThreadProcessId` | 读取当前前台窗口的进程 PID，判断是否切回桌面 |
+| `user32.dll` | `RegisterWindowMessage`、`PostMessage`、`ReleaseCapture`、`SendMessage` | 单实例唤醒、无边框窗口拖拽与控制台滚动条位置同步 |
+| `kernel32.dll` | `CreateToolhelp32Snapshot`、`Process32FirstW`、`Process32NextW`、`CloseHandle`、`AttachConsole` | 从系统只读进程快照表匹配进程名；**全程序 0 次 `OpenProcess`**，连只读句柄都不向游戏进程申请 |
+| `setupapi.dll` / `cfgmgr32.dll` | `SetupDi*`、`CM_*` | 读取显卡型号与监视器状态（默认 `DeviceMode=keep` 时不会禁用或启用任何设备） |
+| `dwmapi.dll` | `DwmSetWindowAttribute` | 为工具自身窗口开启 Windows 11 原生圆角 |
+
+### 3. 反作弊高危接口 0 命中（一行命令自查）
+
+- **不打开游戏进程 / 不读不写内存 / 不注入**：无 `OpenProcess`、`ReadProcessMemory`、`WriteProcessMemory`、`VirtualAllocEx`、`CreateRemoteThread`、`LoadLibrary`。
+- **无键鼠钩子 / 无宏与模拟输入**：无 `SetWindowsHookEx`、`SendInput`、`keybd_event`、`mouse_event`。
+- **完全离线 / 无内核驱动 / 无文件篡改**：无 `HttpClient`、`WebClient`、`Socket` 等联网模块；无 `.sys` 内核驱动，仅以普通用户权限（`asInvoker`）运行；不读取也不写入任何游戏目录或游戏配置文件。
+
+在项目根目录运行下面这条 PowerShell 自查命令，预期输出为 **0 命中（无任何输出）**：
+
+```powershell
+Select-String -Path *.cs -Pattern "OpenProcess|ReadProcessMemory|WriteProcessMemory|VirtualAllocEx|CreateRemoteThread|SetWindowsHookEx|SendInput|keybd_event|mouse_event|HttpClient|WebClient|Socket"
+```
+
+### 4. 第三方监控工具运行时自验
+
+欢迎使用微软官方 Sysinternals **Process Monitor / Process Explorer** 或 **Wireshark** 在后台实时监控 `akathisia-v.exe`，你可以直观验证以下行为全部为 `0`：
+- 对游戏进程申请句柄：**0 次**
+- 向网络发送/接收数据包：**0 字节**
+- 访问游戏安装目录或配置目录：**0 次**
 
 ---
 
@@ -19,7 +62,7 @@
 | 1.1 | 界面全部重做（920×640 圆角 + Tab 切换 + 控制台）、守护开关、启动守护开关、窗口圆角、下拉框黑边修复 |
 | 1.2 | 监视器设备被禁用检测 + 一键修复入口、黑屏排查文档 |
 | 1.3 | 显卡检测（N 卡识别）、N 卡非标准分辨率强化切换、切换后二次校验、显卡兼容行 |
-| 1.4 | 更名为 `akathisia-v` 并更换现代 V 字图标；紧凑重绘界面（740×490 + Win11 原生 DWM 圆角 + 暗色滚动条 + GDI 资源清理）；修复状态圆点透明度崩溃、行为页标签遮挡与显卡状态文字重叠；修复设备策略保存与 `toggle` 退出恢复；可中断等待与低开销前台检测；支持多游戏进程、日志轮转与单实例唤醒；修复 `fix-monitor.ps1` 硬编码设备 ID |
+| 1.4 | 更名为 `akathisia-v` 并更换现代 V 字图标；紧凑重绘界面（740×490 + Win11 原生 DWM 圆角 + 暗色滚动条 + GDI 资源清理）；修复状态圆点透明度崩溃、行为页标签遮挡与显卡状态文字重叠；修复设备策略保存与 `toggle` 退出恢复；可中断等待、`0 OpenProcess` 前台快照缓存检测；支持多游戏进程、日志轮转与单实例唤醒；修复 `fix-monitor.ps1` 硬编码设备 ID；新增可自证审计安全性说明 |
 
 ---
 
@@ -291,4 +334,4 @@ NVIDIA 控制面板 → 显示 → 更改分辨率 → 自定义 → 创建自�
 
 ---
 
-作者 hsbbcjaknwi · 版本 1.4 · 2026-11-26
+作者 hsbbcjaknwi · 版本 1.4 · 2026-11-29

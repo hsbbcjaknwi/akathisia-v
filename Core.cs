@@ -14,7 +14,7 @@ namespace akathisia
         public const string Ver = "1.4";
         public const string FileVer = "1.4.0.0";
         public const string Author = "hsbbcjaknwi";
-        public const string BuildDate = "2026-11-26";
+        public const string BuildDate = "2026-11-29";
     }
 
     // ================= 配置 =================
@@ -614,12 +614,6 @@ namespace akathisia
         static extern bool Process32First(IntPtr s, ref PROCESSENTRY32W p);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32NextW")]
         static extern bool Process32Next(IntPtr s, ref PROCESSENTRY32W p);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "QueryFullProcessImageNameW")]
-        static extern bool QueryFullProcessImageName(IntPtr hProc, uint flags, StringBuilder exeName, ref int size);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern bool GetExitCodeProcess(IntPtr hProc, out uint code);
         [DllImport("kernel32.dll")]
         static extern bool CloseHandle(IntPtr h);
         [DllImport("user32.dll")]
@@ -627,8 +621,10 @@ namespace akathisia
         [DllImport("user32.dll", SetLastError = true)]
         static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 
-        const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
-        const uint STILL_ACTIVE = 259;
+        static readonly object fgCacheLock = new object();
+        static uint cachedFgPid = 0;
+        static string cachedFgName = "";
+        static DateTime cachedFgUntil = DateTime.MinValue;
 
         static string[] SplitSpec(string spec)
         {
@@ -655,37 +651,27 @@ namespace akathisia
         public static string NameNoExtOfPid(uint pid)
         {
             if (pid == 0) return "";
-            IntPtr hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-            if (hp != IntPtr.Zero)
-            {
-                try
-                {
-                    StringBuilder sb = new StringBuilder(512);
-                    int len = sb.Capacity;
-                    if (QueryFullProcessImageName(hp, 0, sb, ref len) && len > 0)
-                    {
-                        string fn = Path.GetFileNameWithoutExtension(sb.ToString());
-                        if (!string.IsNullOrEmpty(fn)) return fn;
-                    }
-                }
-                finally { CloseHandle(hp); }
-            }
             string full = NameOfPid(pid);
             if (full == "?" || full == "(无)") return "";
             return full.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? full.Substring(0, full.Length - 4) : full;
         }
 
-        public static bool IsAlive(uint pid)
+        static string CachedNameNoExtOfPid(uint pid)
         {
-            if (pid == 0) return false;
-            IntPtr hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-            if (hp == IntPtr.Zero) return false;
-            try
+            if (pid == 0) return "";
+            DateTime now = DateTime.UtcNow;
+            lock (fgCacheLock)
             {
-                uint code;
-                return GetExitCodeProcess(hp, out code) && code == STILL_ACTIVE;
+                if (pid == cachedFgPid && now < cachedFgUntil) return cachedFgName;
             }
-            finally { CloseHandle(hp); }
+            string name = NameNoExtOfPid(pid);
+            lock (fgCacheLock)
+            {
+                cachedFgPid = pid;
+                cachedFgName = name;
+                cachedFgUntil = now.AddSeconds(2);
+            }
+            return name;
         }
 
         public static uint PidOf(string spec)
@@ -731,7 +717,7 @@ namespace akathisia
             if (fg == IntPtr.Zero) return false;
             GetWindowThreadProcessId(fg, out fgPid);
             if (fgPid == 0) return false;
-            string name = NameNoExtOfPid(fgPid);
+            string name = CachedNameNoExtOfPid(fgPid);
             return Matches(name, targets);
         }
 
@@ -872,7 +858,6 @@ namespace akathisia
 
             bool inGame = false;
             int debounce = 0, strikes = 0;
-            uint cachedPid = 0;
             DateTime settle = DateTime.MinValue, cool = DateTime.MinValue;
             int needTicks = Math.Max(1, cfg.FocusDebounceMs / Math.Max(100, cfg.PollMs));
 
@@ -881,31 +866,15 @@ namespace akathisia
                 cfg = C;
                 try
                 {
-                    bool alive;
                     bool want;
                     if (cfg.FocusMode != 0)
                     {
                         uint fgPid;
-                        bool fgMatch = Proc.IsForegroundMatch(cfg.GameProc, out fgPid);
-                        if (fgMatch)
-                        {
-                            cachedPid = fgPid;
-                            alive = true;
-                            want = true;
-                        }
-                        else
-                        {
-                            want = false;
-                            alive = cachedPid != 0 && Proc.IsAlive(cachedPid);
-                            if (!alive) cachedPid = 0;
-                        }
+                        want = Proc.IsForegroundMatch(cfg.GameProc, out fgPid);
                     }
                     else
                     {
-                        if (cachedPid == 0 || !Proc.IsAlive(cachedPid))
-                            cachedPid = Proc.PidOf(cfg.GameProc);
-                        alive = cachedPid != 0;
-                        want = alive;
+                        want = Proc.PidOf(cfg.GameProc) != 0;
                     }
 
                     if (want != inGame)
@@ -914,13 +883,8 @@ namespace akathisia
                         DateTime now = DateTime.UtcNow;
                         if (debounce >= needTicks && now >= settle && now >= cool)
                         {
-                            if (!want && cfg.FocusMode != 0 && cachedPid == 0)
-                            {
-                                // 再次确认是否进程已退出还是仅失焦
-                                cachedPid = Proc.PidOf(cfg.GameProc);
-                                alive = cachedPid != 0;
-                            }
-                            LastAction = want ? (inGame ? "焦点回到游戏" : "进入游戏") : (alive ? "切出游戏" : "游戏退出");
+                            bool alive = want || Proc.PidOf(cfg.GameProc) != 0;
+                            LastAction = want ? (cfg.FocusMode != 0 ? "焦点回到游戏" : "游戏启动") : (alive ? "切出游戏" : "游戏退出");
                             Log.W("动作: " + LastAction);
                             bool ok = want ? EnterGame(cfg) : ExitGame(cfg);
                             if (stop) break;
