@@ -9,30 +9,41 @@ namespace akathisia
     public class SetupForm : Form
     {
         Cfg C;
+        bool isReconfigure;
         int page = 0;
         bool dwmRounded = false;
+        Icon appIcon;
+        Panel stepBar;
         Panel[] pages;
         Label[] stepCap;
         Panel[] stepDot;
         Btn2 bPrev, bNext, bSkip;
         Combo2 cbDesk, cbGame;
+        Label lblModeStatus;
+        List<Mode> cachedModes = new List<Mode>();
+        string autoRecommendTip = "";
         Toggle2 tgFocus, tgAuto, tgMin, tgStartGuard;
         Num2 nDeb, nSet, nProc;
         Timer slide;
         int slideStep = 0;
 
-        const int W = 660, H = 470, Pad = 28;
+        const int W = 660, H = 480, Pad = 28;
 
-        public SetupForm(Cfg c)
+        public SetupForm(Cfg c) : this(c, false) { }
+
+        public SetupForm(Cfg c, bool reconfigure)
         {
             C = c;
-            Text = AppMeta.Name + " 设置向导";
+            isReconfigure = reconfigure;
+            Text = AppMeta.Name + (reconfigure ? " 重新配置向导" : " 初始设置向导");
+            AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(W, H);
             BackColor = T.Bg;
             Font = T.F(9f);
             DoubleBuffered = true;
+            try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); if (appIcon != null) Icon = appIcon; } catch { }
 
             BuildTop();
             BuildSteps();
@@ -49,6 +60,7 @@ namespace akathisia
             FormClosing += delegate
             {
                 if (slide != null) { slide.Stop(); slide.Dispose(); slide = null; }
+                if (appIcon != null) { try { appIcon.Dispose(); } catch { } appIcon = null; }
             };
         }
 
@@ -98,6 +110,7 @@ namespace akathisia
             int seg = (right - left) / 3;
 
             Panel sp = new Panel();
+            stepBar = sp;
             sp.SetBounds(0, 46, W, 54);
             sp.BackColor = T.Bg;
             sp.Paint += delegate(object s, PaintEventArgs e)
@@ -214,51 +227,64 @@ namespace akathisia
             int half = (cw - 12) / 2;
             Title(p, "欢迎使用 " + AppMeta.Name, "只在游戏前台时切换分辨率，切出或退出立刻还原。");
 
-            Hint(p, 0, 66, half, 102, "它是怎么判断的",
-                "仅读取「前台窗口属于哪个进程」，不打开游戏进程、不注入、不改游戏文件。默认进程为 VALORANT-Win64-Shipping。", T.Accent);
+            Hint(p, 0, 62, half, 94, "它是怎么判断的",
+                "仅读取「前台窗口属于哪个进程」，不打开游戏进程、不注入、不改游戏文件。默认进程 VALORANT-Win64-Shipping。", T.Accent);
 
-            Hint(p, half + 12, 66, half, 102, "它不会做什么",
-                "不读内存、不写游戏目录、不挂钩子、不联网。全部动作走 Windows 自带显示模式切换。", T.Ok);
+            Hint(p, half + 12, 62, half, 94, "它不会做什么",
+                "不读内存、不写游戏目录、不挂键鼠钩子、完全离线不联网。全部操作走 Windows 原生显示接口。", T.Ok);
 
-            Hint(p, 0, 180, cw, 82, "开始之前请确认",
-                "① 桌面与游戏两个分辨率在系统里都已存在（显卡控制面板可建自定义分辨率）\n② 游戏内保持「窗口化全屏」+ 纵横比「填充」，由本工具负责分辨率切换", T.Warn);
+            Mode cur;
+            string curText = Disp.Current(out cur) ? (cur.W + "×" + cur.H + " @ " + cur.Hz + " Hz") : "未检测到";
+            string monId = Dev.FindMonitor(C.DeviceInstanceId, true);
+            uint monPb = monId == null ? 0 : Dev.Problem(monId);
+            string monText = monId == null ? "未找到" : (monPb == 22 ? "已禁用(22，进主界面可一键修复)" : (monPb == 0 ? "正常" : "异常(" + monPb + ")"));
+            Color envTone = (monPb == 22 || monPb != 0) ? T.Warn : T.Accent2;
+            string envBody = "当前桌面：" + curText + "   ·   输出显卡：" + Gpu.Name() + "\n显示器设备：" + monText + "   ·   游戏内请设「窗口化全屏」+ 纵横比「填充」";
+            Hint(p, 0, 168, cw, 102, "当前环境快速检测", envBody, envTone);
         }
 
         void Page2(Panel p)
         {
             int cw = W - Pad * 2;
             int half = (cw - 12) / 2;
-            Title(p, "选择分辨率", "列表来自系统当前支持的 32 位显示模式。");
+            Title(p, "选择分辨率", "已自动读取当前桌面分辨率，并优先匹配常见拉伸分辨率。");
 
             Sub s1 = new Sub();
             s1.Caption = "①  电脑 · 平时使用";
             s1.Tone = T.Accent;
             s1.FillColor = T.Card;
-            s1.SetBounds(0, 68, half, 108);
+            s1.SetBounds(0, 66, half, 104);
             p.Controls.Add(s1);
             cbDesk = new Combo2();
-            cbDesk.SetBounds(14, 40, half - 28, 36);
+            cbDesk.SetBounds(14, 38, half - 28, 36);
+            cbDesk.Changed += delegate { UpdateModeStatus(); };
             s1.Controls.Add(cbDesk);
 
             Sub s2 = new Sub();
             s2.Caption = "②  游戏 · 进游戏切换";
             s2.Tone = T.Accent2;
             s2.FillColor = T.Card;
-            s2.SetBounds(half + 12, 68, half, 108);
+            s2.SetBounds(half + 12, 66, half, 104);
             p.Controls.Add(s2);
             cbGame = new Combo2();
-            cbGame.SetBounds(14, 40, half - 28, 36);
+            cbGame.SetBounds(14, 38, half - 28, 36);
+            cbGame.Changed += delegate { UpdateModeStatus(); };
             s2.Controls.Add(cbGame);
 
             Btn2 rf = new Btn2(); rf.Style = 1; rf.Text = "重新读取列表"; rf.Width = 116; rf.Height = 32;
-            rf.Left = 0; rf.Top = 190;
+            rf.Left = 0; rf.Top = 182;
             rf.Click += delegate { FillModes(); };
             p.Controls.Add(rf);
 
+            lblModeStatus = new Label();
+            lblModeStatus.Font = T.F(8.3f); lblModeStatus.ForeColor = T.Sub;
+            lblModeStatus.SetBounds(128, 182, cw - 128, 36); lblModeStatus.BackColor = Color.Transparent;
+            p.Controls.Add(lblModeStatus);
+
             Label tip = new Label();
-            tip.Text = "建议：电脑用原生分辨率（如 1920×1080），游戏用你习惯的拉伸分辨率（如 1568×1080）。";
-            tip.Font = T.F(8.3f); tip.ForeColor = T.Dim;
-            tip.SetBounds(0, 234, cw, 34); tip.BackColor = Color.Transparent;
+            tip.Text = "建议：左侧保持原生桌面分辨率（如 1920×1080），右侧选拉伸分辨率（如 1568×1080 或 1440×1080）。\n若列表缺少目标拉伸分辨率，请先在显卡控制面板创建自定义分辨率，再点上方「重新读取列表」。";
+            tip.Font = T.F(8.2f); tip.ForeColor = T.Dim;
+            tip.SetBounds(0, 228, cw, 44); tip.BackColor = Color.Transparent;
             p.Controls.Add(tip);
 
             FillModes();
@@ -298,7 +324,8 @@ namespace akathisia
             int cw = W - Pad * 2;
             Title(p, "启动选项", "最后一步，决定自启与初始守护行为。");
 
-            Row2 r1 = new Row2("开机自动启动", "登录 Windows 后在托盘静默运行，不弹界面", C.AutoStart != 0, cw);
+            bool autoOn = isReconfigure ? AutoRun.IsOn() : (C.AutoStart != 0);
+            Row2 r1 = new Row2("开机自动启动", "登录 Windows 后在托盘静默运行，不弹界面", autoOn, cw);
             r1.Left = 0; r1.Top = 64;
             p.Controls.Add(r1);
             tgAuto = r1.Sw;
@@ -350,9 +377,13 @@ namespace akathisia
             bPrev.Click += delegate { if (page > 0) ShowPage(page - 1); };
             foot.Controls.Add(bPrev);
 
-            bSkip = new Btn2(); bSkip.Style = 3; bSkip.Text = "跳过，用默认值"; bSkip.Width = 128; bSkip.Height = 34;
+            bSkip = new Btn2(); bSkip.Style = 3; bSkip.Text = isReconfigure ? "取消" : "跳过，用默认值"; bSkip.Width = isReconfigure ? 72 : 128; bSkip.Height = 34;
             bSkip.Top = 13;
-            bSkip.Click += delegate { FinishDefaults(); };
+            bSkip.Click += delegate
+            {
+                if (isReconfigure) { DialogResult = DialogResult.Cancel; Close(); }
+                else FinishDefaults();
+            };
             foot.Controls.Add(bSkip);
 
             bNext = new Btn2(); bNext.Style = 0; bNext.Text = "下一步"; bNext.Width = 108; bNext.Height = 34;
@@ -374,12 +405,13 @@ namespace akathisia
                 stepCap[i].ForeColor = (i == n) ? T.Text : (i < n ? T.Sub : T.Dim);
                 stepDot[i].Invalidate();
             }
+            if (stepBar != null) stepBar.Invalidate();
             bPrev.Visible = (n > 0);
-            bNext.Text = (n == 3) ? "开始使用" : "下一步";
+            bNext.Text = (n == 3) ? (isReconfigure ? "保存设置" : "开始使用") : "下一步";
             bNext.Width = (n == 3) ? 116 : 100;
             bNext.Left = W - Pad - bNext.Width;
-            bSkip.Text = (n == 3) ? "跳过" : "跳过，用默认值";
-            bSkip.Width = (n == 3) ? 72 : 124;
+            bSkip.Text = isReconfigure ? "取消" : ((n == 3) ? "跳过" : "跳过，用默认值");
+            bSkip.Width = isReconfigure ? 72 : ((n == 3) ? 72 : 124);
             bSkip.Left = bNext.Left - 10 - bSkip.Width;
 
             foreach (Control c in bPrev.Parent.Controls)
@@ -410,20 +442,84 @@ namespace akathisia
 
         void FillModes()
         {
-            List<Mode> all = Disp.All();
-            string[] items = new string[all.Count];
-            for (int i = 0; i < all.Count; i++)
-                items[i] = all[i].W + " × " + all[i].H + "  ·  " + all[i].Hz + " Hz";
+            cachedModes = Disp.All();
+            string[] items = new string[cachedModes.Count];
+            for (int i = 0; i < cachedModes.Count; i++)
+                items[i] = cachedModes[i].W + " × " + cachedModes[i].H + "  ·  " + cachedModes[i].Hz + " Hz";
             cbDesk.Items = items;
             cbGame.Items = items;
-            int a = Find(all, C.DeskW, C.DeskH, C.DeskHz);
-            int b = Find(all, C.GameW, C.GameH, C.GameHz);
-            if (a < 0) a = Find(all, C.DeskW, C.DeskH, 0);
-            if (b < 0) b = Find(all, C.GameW, C.GameH, 0);
-            if (a < 0 && all.Count > 0) a = 0;
-            if (b < 0 && all.Count > 0) b = all.Count > 1 ? 1 : 0;
+
+            int a = Find(cachedModes, C.DeskW, C.DeskH, C.DeskHz);
+            if (a < 0) a = Find(cachedModes, C.DeskW, C.DeskH, 0);
+            if (a < 0)
+            {
+                Mode cur;
+                if (Disp.Current(out cur)) a = Find(cachedModes, cur.W, cur.H, cur.Hz);
+            }
+            if (a < 0 && cachedModes.Count > 0) a = 0;
+
+            int b = Find(cachedModes, C.GameW, C.GameH, C.GameHz);
+            if (b < 0) b = Find(cachedModes, C.GameW, C.GameH, 0);
+            autoRecommendTip = "";
+            if (!isReconfigure && a >= 0 && a < cachedModes.Count)
+            {
+                Mode picked;
+                string reason;
+                if (Cfg.PickRecommendedGame(cachedModes, cachedModes[a], out picked, out reason))
+                {
+                    if (b < 0 || (cachedModes[b].W == cachedModes[a].W && cachedModes[b].H == cachedModes[a].H))
+                    {
+                        int rb = Find(cachedModes, picked.W, picked.H, picked.Hz);
+                        if (rb >= 0) { b = rb; autoRecommendTip = reason; }
+                    }
+                    else if (cachedModes[b].W == picked.W && cachedModes[b].H == picked.H)
+                    {
+                        autoRecommendTip = reason;
+                    }
+                }
+            }
+            if (b < 0 && cachedModes.Count > 0) b = a >= 0 ? a : 0;
+
             cbDesk.SetSilentIndex(a);
             cbGame.SetSilentIndex(b);
+            UpdateModeStatus();
+        }
+
+        void UpdateModeStatus()
+        {
+            if (lblModeStatus == null) return;
+            int a = cbDesk.SelectedIndex, b = cbGame.SelectedIndex;
+            if (a < 0 || a >= cachedModes.Count || b < 0 || b >= cachedModes.Count)
+            {
+                lblModeStatus.Text = "未读取到有效显示模式，请检查显卡驱动。";
+                lblModeStatus.ForeColor = T.Err;
+                return;
+            }
+            Mode md = cachedModes[a], mg = cachedModes[b];
+            if (md.W == mg.W && md.H == mg.H && md.Hz == mg.Hz)
+            {
+                lblModeStatus.Text = "提示：电脑与游戏模式完全相同，进游戏将不会切换画面（右侧请选拉伸分辨率）。";
+                lblModeStatus.ForeColor = T.Warn;
+                return;
+            }
+            bool std = Gpu.Standard(mg.W, mg.H);
+            bool boost = Gpu.NeedsBoost(mg.W, mg.H, C.NvBoost);
+            string head = autoRecommendTip.Length > 0 ? (autoRecommendTip + " · ") : "";
+            if (std)
+            {
+                lblModeStatus.Text = head + "标准显示模式，驱动原生稳定支持。";
+                lblModeStatus.ForeColor = T.Ok;
+            }
+            else if (boost)
+            {
+                lblModeStatus.Text = head + "非标准拉伸模式，已自动开启 N 卡强化切换与二次校验。";
+                lblModeStatus.ForeColor = T.Warn;
+            }
+            else
+            {
+                lblModeStatus.Text = head + "非标准拉伸模式，将按标准流程切换。";
+                lblModeStatus.ForeColor = T.Sub;
+            }
         }
 
         int Find(List<Mode> all, int w, int h, int hz)
@@ -437,15 +533,15 @@ namespace akathisia
         {
             try
             {
-                Cfg def = new Cfg();
-                Mode cur;
-                if (Disp.Current(out cur))
+                Cfg def = Cfg.CreateDefault();
+                string err;
+                if (!def.TrySave(out err))
                 {
-                    def.DeskW = cur.W; def.DeskH = cur.H; def.DeskHz = cur.Hz;
+                    MessageBox.Show("保存配置失败（请勿放在只读目录）：" + err, AppMeta.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
                 }
-                def.Save();
                 AutoRun.Set(def.AutoStart != 0);
-                Log.W("跳过向导，已写入默认配置 | 电脑 " + def.DeskW + "x" + def.DeskH + "@" + def.DeskHz + " | 游戏 " + def.GameW + "x" + def.GameH + "@" + def.GameHz);
+                Log.W("跳过向导，已写入智能默认配置 | 电脑 " + def.DeskW + "x" + def.DeskH + "@" + def.DeskHz + " | 游戏 " + def.GameW + "x" + def.GameH + "@" + def.GameHz);
                 DialogResult = DialogResult.OK;
                 Close();
             }
@@ -459,10 +555,9 @@ namespace akathisia
         {
             try
             {
-                List<Mode> all = Disp.All();
                 int a = cbDesk.SelectedIndex, b = cbGame.SelectedIndex;
-                if (a >= 0 && a < all.Count) { C.DeskW = all[a].W; C.DeskH = all[a].H; C.DeskHz = all[a].Hz; }
-                if (b >= 0 && b < all.Count) { C.GameW = all[b].W; C.GameH = all[b].H; C.GameHz = all[b].Hz; }
+                if (a >= 0 && a < cachedModes.Count) { C.DeskW = cachedModes[a].W; C.DeskH = cachedModes[a].H; C.DeskHz = cachedModes[a].Hz; }
+                if (b >= 0 && b < cachedModes.Count) { C.GameW = cachedModes[b].W; C.GameH = cachedModes[b].H; C.GameHz = cachedModes[b].Hz; C.PrepareHz = C.GameHz; }
 
                 C.FocusMode = tgFocus.On ? 1 : 0;
                 int v;
@@ -475,7 +570,12 @@ namespace akathisia
                 C.StartMinimized = tgMin.On ? 1 : 0;
                 C.StartGuard = tgStartGuard.On ? 1 : 0;
 
-                C.Save();
+                string err;
+                if (!C.TrySave(out err))
+                {
+                    MessageBox.Show("保存配置失败（请确认程序目录有写入权限）：" + err, AppMeta.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
                 AutoRun.Set(tgAuto.On);
                 Log.W("配置完成 | 电脑 " + C.DeskW + "x" + C.DeskH + "@" + C.DeskHz + " | 游戏 " + C.GameW + "x" + C.GameH + "@" + C.GameHz + " | 自启 " + C.AutoStart);
                 DialogResult = DialogResult.OK;

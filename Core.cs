@@ -11,8 +11,8 @@ namespace akathisia
     public static class AppMeta
     {
         public const string Name = "akathisia-v";
-        public const string Ver = "1.4";
-        public const string FileVer = "1.4.0.0";
+        public const string Ver = "1.5";
+        public const string FileVer = "1.5.0.0";
         public const string Author = "hsbbcjaknwi";
         public const string BuildDate = "2026-11-29";
     }
@@ -87,16 +87,115 @@ namespace akathisia
             if (DeviceInstanceId == null) DeviceInstanceId = "";
         }
 
-        public static Cfg Load()
+        public static bool PickRecommendedGame(List<Mode> all, Mode desk, out Mode picked, out string reason)
+        {
+            picked = new Mode { W = 1568, H = 1080, Hz = desk.Hz > 0 ? desk.Hz : 60 };
+            reason = "";
+            if (all == null || all.Count == 0) return false;
+
+            int[,] prefs = new int[,] {
+                { 1568, 1080 },
+                { 1440, 1080 },
+                { 1280, 1024 },
+                { 1280, 960 },
+                { 1152, 864 },
+                { 1024, 768 }
+            };
+            string[] tags = new string[] {
+                "常用拉伸 1568×1080",
+                "标准 4:3 拉伸 1440×1080",
+                "常用拉伸 1280×1024",
+                "常用 4:3 拉伸 1280×960",
+                "常用 4:3 拉伸 1152×864",
+                "常用 4:3 拉伸 1024×768"
+            };
+
+            for (int p = 0; p < prefs.GetLength(0); p++)
+            {
+                int pw = prefs[p, 0], ph = prefs[p, 1];
+                if (pw == desk.W && ph == desk.H) continue;
+                int bestIdx = -1;
+                for (int i = 0; i < all.Count; i++)
+                {
+                    if (all[i].W != pw || all[i].H != ph) continue;
+                    if (all[i].Hz == desk.Hz) { bestIdx = i; break; }
+                    if (bestIdx < 0 || all[i].Hz > all[bestIdx].Hz) bestIdx = i;
+                }
+                if (bestIdx >= 0)
+                {
+                    picked = all[bestIdx];
+                    reason = "已自动匹配 " + tags[p];
+                    return true;
+                }
+            }
+
+            // 查找与桌面同高但宽度更窄的拉伸模式（例如 2K 屏的 1920×1440 / 2048×1440）
+            int narrowIdx = -1;
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (all[i].H == desk.H && all[i].W < desk.W && all[i].W >= desk.H)
+                {
+                    if (narrowIdx < 0
+                        || (all[i].Hz == desk.Hz && all[narrowIdx].Hz != desk.Hz)
+                        || (all[i].Hz == all[narrowIdx].Hz && all[i].W > all[narrowIdx].W))
+                        narrowIdx = i;
+                }
+            }
+            if (narrowIdx >= 0)
+            {
+                picked = all[narrowIdx];
+                reason = "已自动匹配同高拉伸模式 " + picked.W + "×" + picked.H;
+                return true;
+            }
+
+            return false;
+        }
+
+        public static Cfg CreateDefault()
         {
             Cfg c = new Cfg();
+            Mode cur;
+            if (Disp.Current(out cur))
+            {
+                c.DeskW = cur.W;
+                c.DeskH = cur.H;
+                c.DeskHz = cur.Hz;
+            }
+            else
+            {
+                c.DeskW = 1920; c.DeskH = 1080; c.DeskHz = 60;
+            }
+
+            List<Mode> all = Disp.All();
+            Mode picked;
+            string reason;
+            if (PickRecommendedGame(all, new Mode { W = c.DeskW, H = c.DeskH, Hz = c.DeskHz }, out picked, out reason))
+            {
+                c.GameW = picked.W;
+                c.GameH = picked.H;
+                c.GameHz = picked.Hz;
+            }
+            else
+            {
+                c.GameW = c.DeskW;
+                c.GameH = c.DeskH;
+                c.GameHz = c.DeskHz;
+            }
+            c.PrepareHz = c.GameHz;
+            c.Sanitize();
+            return c;
+        }
+
+        public static Cfg Load()
+        {
             string src = File.Exists(IniPath) ? IniPath : (File.Exists(LegacyIniPath) ? LegacyIniPath : null);
-            if (src == null) { c.Sanitize(); return c; }
+            if (src == null) return CreateDefault();
+            Cfg c = new Cfg();
             string[] lines;
             try { lines = File.ReadAllLines(src, Encoding.UTF8); } catch { c.Sanitize(); return c; }
             for (int i = 0; i < lines.Length; i++)
             {
-                string s = lines[i].Trim();
+                string s = lines[i].Trim().TrimStart('\uFEFF');
                 if (s.Length == 0 || s[0] == '#' || s[0] == ';' || s[0] == '[') continue;
                 int p = s.IndexOf('=');
                 if (p <= 0) continue;
@@ -134,8 +233,15 @@ namespace akathisia
             return c;
         }
 
-        public void Save()
+        public bool Save()
         {
+            string err;
+            return TrySave(out err);
+        }
+
+        public bool TrySave(out string err)
+        {
+            err = "";
             Sanitize();
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("# akathisia-v 配置");
@@ -172,7 +278,32 @@ namespace akathisia
             sb.AppendLine("StartMinimized=" + StartMinimized);
             sb.AppendLine("StartGuard=" + StartGuard);
             sb.AppendLine("NvBoost=" + NvBoost);
-            try { File.WriteAllText(IniPath, sb.ToString(), new UTF8Encoding(true)); } catch { }
+
+            string text = sb.ToString();
+            Encoding enc = new UTF8Encoding(true);
+            string tmp = IniPath + ".tmp";
+            try
+            {
+                File.WriteAllText(tmp, text, enc);
+                if (File.Exists(IniPath)) File.Copy(tmp, IniPath, true);
+                else File.Move(tmp, IniPath);
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                return true;
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                try
+                {
+                    File.WriteAllText(IniPath, text, enc);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    err = ex.Message;
+                    return false;
+                }
+            }
         }
 
         static int I(string s, int def)
@@ -261,6 +392,8 @@ namespace akathisia
         [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "ChangeDisplaySettingsExW")]
         static extern int ChangeDisplaySettingsEx(string dev, ref DEVMODE dm, IntPtr hwnd, uint flags, IntPtr param);
 
+        static readonly object applyLock = new object();
+
         public static bool Current(out Mode m)
         {
             m = new Mode();
@@ -310,6 +443,20 @@ namespace akathisia
             return false;
         }
 
+        public static bool ExistsResolution(int w, int h)
+        {
+            if (w <= 0 || h <= 0) return false;
+            for (int i = 0; ; i++)
+            {
+                DEVMODE d = new DEVMODE();
+                d.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                if (!EnumDisplaySettingsEx(null, i, ref d, 0)) break;
+                if (d.dmBitsPerPel != 32) continue;
+                if ((int)d.dmPelsWidth == w && (int)d.dmPelsHeight == h) return true;
+            }
+            return false;
+        }
+
         static bool Find(int w, int h, int hz, out DEVMODE result, out bool exact)
         {
             result = new DEVMODE();
@@ -341,16 +488,19 @@ namespace akathisia
         {
             applied = new Mode { W = w, H = h, Hz = hz };
             rc = -2;
-            DEVMODE d;
-            bool exact;
-            if (!Find(w, h, hz, out d, out exact)) return false;
-            applied.W = (int)d.dmPelsWidth;
-            applied.H = (int)d.dmPelsHeight;
-            applied.Hz = (int)d.dmDisplayFrequency;
-            d.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
-            d.dmFields = 0x40000 | 0x80000 | 0x100000 | 0x400000;
-            rc = ChangeDisplaySettingsEx(null, ref d, IntPtr.Zero, 0, IntPtr.Zero);
-            return rc == 0;
+            lock (applyLock)
+            {
+                DEVMODE d;
+                bool exact;
+                if (!Find(w, h, hz, out d, out exact)) return false;
+                applied.W = (int)d.dmPelsWidth;
+                applied.H = (int)d.dmPelsHeight;
+                applied.Hz = (int)d.dmDisplayFrequency;
+                d.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                d.dmFields = 0x40000 | 0x80000 | 0x100000 | 0x400000;
+                rc = ChangeDisplaySettingsEx(null, ref d, IntPtr.Zero, 0, IntPtr.Zero);
+                return rc == 0;
+            }
         }
 
         public static string DescribeErr(int rc)
@@ -429,14 +579,40 @@ namespace akathisia
             return ids;
         }
 
+        static readonly object monCacheLock = new object();
+        static string cachedMonitorId = null;
+        static DateTime cachedMonitorUntil = DateTime.MinValue;
+
         public static string FindMonitor(string configured)
         {
+            return FindMonitor(configured, false);
+        }
+
+        public static string FindMonitor(string configured, bool forceRefresh)
+        {
             if (configured != null && configured.Trim().Length > 0) return configured.Trim();
+            DateTime now = DateTime.UtcNow;
+            if (!forceRefresh)
+            {
+                lock (monCacheLock)
+                {
+                    if (now < cachedMonitorUntil) return cachedMonitorId;
+                }
+            }
             List<string> all = AllMonitors();
-            if (all.Count == 0) return null;
-            for (int i = 0; i < all.Count; i++)
-                if (Problem(all[i]) == 22) return all[i];
-            return all[0];
+            string found = null;
+            if (all.Count > 0)
+            {
+                found = all[0];
+                for (int i = 0; i < all.Count; i++)
+                    if (Problem(all[i]) == 22) { found = all[i]; break; }
+            }
+            lock (monCacheLock)
+            {
+                cachedMonitorId = found;
+                cachedMonitorUntil = now.AddSeconds(5);
+            }
+            return found;
         }
 
         public static uint Problem(string id)
@@ -533,11 +709,26 @@ namespace akathisia
             if (cached != null) return cached;
             try
             {
-                DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
-                dd.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
-                if (EnumDisplayDevices(null, 0, ref dd, 0) && !string.IsNullOrEmpty(dd.DeviceString))
+                string fallback = null;
+                for (uint i = 0; i < 16; i++)
                 {
-                    cached = dd.DeviceString;
+                    DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                    dd.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                    if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
+                    if (string.IsNullOrEmpty(dd.DeviceString)) continue;
+                    // DISPLAY_DEVICE_PRIMARY_DEVICE (0x4) 优先识别真实主显示器输出显卡
+                    if ((dd.StateFlags & 0x4) != 0)
+                    {
+                        cached = dd.DeviceString;
+                        return cached;
+                    }
+                    // 其次优先已附加到桌面的活动显示设备 (0x1)
+                    if (fallback == null || ((dd.StateFlags & 0x1) != 0))
+                        fallback = dd.DeviceString;
+                }
+                if (!string.IsNullOrEmpty(fallback))
+                {
+                    cached = fallback;
                     return cached;
                 }
             }
@@ -622,13 +813,23 @@ namespace akathisia
         static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 
         static readonly object fgCacheLock = new object();
+        static IntPtr cachedFgHwnd = IntPtr.Zero;
         static uint cachedFgPid = 0;
         static string cachedFgName = "";
         static DateTime cachedFgUntil = DateTime.MinValue;
 
+        static readonly object specCacheLock = new object();
+        static string cachedSpecRaw = null;
+        static string[] cachedSpecArr = new string[0];
+
         static string[] SplitSpec(string spec)
         {
             if (string.IsNullOrEmpty(spec)) return new string[0];
+            lock (specCacheLock)
+            {
+                if (string.Equals(spec, cachedSpecRaw, StringComparison.Ordinal))
+                    return cachedSpecArr;
+            }
             string[] raw = spec.Split(new char[] { ',', ';', '|' }, StringSplitOptions.RemoveEmptyEntries);
             List<string> list = new List<string>();
             for (int i = 0; i < raw.Length; i++)
@@ -637,7 +838,13 @@ namespace akathisia
                 if (s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) s = s.Substring(0, s.Length - 4).Trim();
                 if (s.Length > 0) list.Add(s);
             }
-            return list.ToArray();
+            string[] arr = list.ToArray();
+            lock (specCacheLock)
+            {
+                cachedSpecRaw = spec;
+                cachedSpecArr = arr;
+            }
+            return arr;
         }
 
         static bool Matches(string exeNoExt, string[] targets)
@@ -656,20 +863,22 @@ namespace akathisia
             return full.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? full.Substring(0, full.Length - 4) : full;
         }
 
-        static string CachedNameNoExtOfPid(uint pid)
+        static string CachedNameNoExtOfForeground(IntPtr hwnd, uint pid)
         {
             if (pid == 0) return "";
             DateTime now = DateTime.UtcNow;
             lock (fgCacheLock)
             {
-                if (pid == cachedFgPid && now < cachedFgUntil) return cachedFgName;
+                if (pid == cachedFgPid && hwnd == cachedFgHwnd && now < cachedFgUntil)
+                    return cachedFgName;
             }
             string name = NameNoExtOfPid(pid);
             lock (fgCacheLock)
             {
+                cachedFgHwnd = hwnd;
                 cachedFgPid = pid;
                 cachedFgName = name;
-                cachedFgUntil = now.AddSeconds(2);
+                cachedFgUntil = now.AddSeconds(6);
             }
             return name;
         }
@@ -717,7 +926,7 @@ namespace akathisia
             if (fg == IntPtr.Zero) return false;
             GetWindowThreadProcessId(fg, out fgPid);
             if (fgPid == 0) return false;
-            string name = CachedNameNoExtOfPid(fgPid);
+            string name = CachedNameNoExtOfForeground(fg, fgPid);
             return Matches(name, targets);
         }
 
@@ -757,6 +966,11 @@ namespace akathisia
         const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string Name = "akathisia-v";
 
+        static string ExpectedCommand()
+        {
+            return "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\" --minimized";
+        }
+
         public static bool IsOn()
         {
             try
@@ -771,6 +985,28 @@ namespace akathisia
             catch { return false; }
         }
 
+        public static bool SyncPathIfNeeded()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Key, true))
+                {
+                    if (k == null) return false;
+                    string v = k.GetValue(Name) as string;
+                    if (string.IsNullOrEmpty(v) || v.IndexOf("akathisia", StringComparison.OrdinalIgnoreCase) < 0)
+                        return false;
+                    string expected = ExpectedCommand();
+                    if (!string.Equals(v.Trim(), expected, StringComparison.OrdinalIgnoreCase))
+                    {
+                        k.SetValue(Name, expected);
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public static bool Set(bool on)
         {
             try
@@ -780,7 +1016,7 @@ namespace akathisia
                     if (k == null) return false;
                     k.DeleteValue("akathisia", false);
                     if (on)
-                        k.SetValue(Name, "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\" --minimized");
+                        k.SetValue(Name, ExpectedCommand());
                     else
                         k.DeleteValue(Name, false);
                 }
@@ -832,7 +1068,7 @@ namespace akathisia
             th = null;
             if (t != null)
             {
-                try { t.Join(2500); } catch { }
+                try { t.Join(4000); } catch { }
             }
             if (InGameMode)
             {
@@ -857,9 +1093,9 @@ namespace akathisia
                 Log.W("强化切换已启用（" + (cfg.NvBoost == 1 ? "手动强制" : "N 卡自动") + " · 引导 3000ms + 4 次重试 + 二次校验）");
 
             bool inGame = false;
-            int debounce = 0, strikes = 0;
+            int strikes = 0;
+            DateTime wantSince = DateTime.MinValue;
             DateTime settle = DateTime.MinValue, cool = DateTime.MinValue;
-            int needTicks = Math.Max(1, cfg.FocusDebounceMs / Math.Max(100, cfg.PollMs));
 
             while (!stop)
             {
@@ -877,11 +1113,12 @@ namespace akathisia
                         want = Proc.PidOf(cfg.GameProc) != 0;
                     }
 
+                    DateTime now = DateTime.UtcNow;
                     if (want != inGame)
                     {
-                        debounce++;
-                        DateTime now = DateTime.UtcNow;
-                        if (debounce >= needTicks && now >= settle && now >= cool)
+                        if (wantSince == DateTime.MinValue) wantSince = now;
+                        double elapsedMs = (now - wantSince).TotalMilliseconds;
+                        if (elapsedMs >= cfg.FocusDebounceMs && now >= settle && now >= cool)
                         {
                             bool alive = want || Proc.PidOf(cfg.GameProc) != 0;
                             LastAction = want ? (cfg.FocusMode != 0 ? "焦点回到游戏" : "游戏启动") : (alive ? "切出游戏" : "游戏退出");
@@ -900,14 +1137,14 @@ namespace akathisia
                                     Log.W("冷静 " + cfg.CooldownSec + " 秒");
                                 }
                             }
-                            debounce = 0;
+                            wantSince = DateTime.MinValue;
                             settle = DateTime.UtcNow.AddMilliseconds(cfg.SettleMs);
                             Fire();
                         }
                     }
                     else
                     {
-                        debounce = 0;
+                        wantSince = DateTime.MinValue;
                     }
 
                     Mode target = hasActiveGameMode ? activeGameMode : new Mode { W = cfg.GameW, H = cfg.GameH, Hz = cfg.GameHz };
@@ -929,6 +1166,14 @@ namespace akathisia
         bool ApplyGame(Cfg cfg)
         {
             if (stop) return false;
+            if (Disp.IsAt(cfg.GameW, cfg.GameH, cfg.GameHz))
+            {
+                activeGameMode = new Mode { W = cfg.GameW, H = cfg.GameH, Hz = cfg.GameHz };
+                hasActiveGameMode = true;
+                Log.W("当前已在目标游戏模式 " + Disp.CurrentText() + "，跳过重复切换");
+                return true;
+            }
+
             bool boost = Gpu.NeedsBoost(cfg.GameW, cfg.GameH, cfg.NvBoost);
             int wait = cfg.PrepareWaitMs;
             int verify = cfg.VerifyMs;
@@ -940,13 +1185,15 @@ namespace akathisia
                 if (retries < 3) retries = 3;
             }
 
-            // 引导：先切一个驱动认得的模式，逼显示器重新锁信号
-            if (cfg.PrepareW > 0 && Disp.Exists(cfg.PrepareW, cfg.PrepareH, cfg.PrepareHz))
+            // 引导：先切一个驱动认得的模式，逼显示器重新锁信号（不强求精确刷新率，自动匹配最高可用 Hz）
+            if (cfg.PrepareW > 0 && cfg.PrepareH > 0 && Disp.ExistsResolution(cfg.PrepareW, cfg.PrepareH))
             {
                 if (stop) return false;
-                if (Disp.Apply(cfg.PrepareW, cfg.PrepareH, cfg.PrepareHz))
+                int prepHz = cfg.PrepareHz > 0 ? cfg.PrepareHz : cfg.GameHz;
+                Mode prepApplied; int prepRc;
+                if (Disp.Apply(cfg.PrepareW, cfg.PrepareH, prepHz, out prepApplied, out prepRc))
                 {
-                    Log.W("引导 -> " + cfg.PrepareW + "x" + cfg.PrepareH + "@" + cfg.PrepareHz + (boost ? "（N 卡强化 " + wait + "ms）" : ""));
+                    Log.W("引导 -> " + prepApplied.W + "x" + prepApplied.H + "@" + prepApplied.Hz + (boost ? "（N 卡强化 " + wait + "ms）" : ""));
                     if (WaitMs(wait)) return false;
                 }
             }
@@ -1049,24 +1296,42 @@ namespace akathisia
             return Disp.IsAt(applied.W, applied.H, applied.Hz);
         }
 
-        public void RestoreNow()
+        public bool RestoreNow()
         {
+            return RestoreNow(true);
+        }
+
+        public bool RestoreNow(bool force)
+        {
+            bool wasInGame = InGameMode;
             hasActiveGameMode = false;
             InGameMode = false;
             Cfg cfg = C;
             if (cfg.DeviceMode == "toggle")
             {
-                string id = Dev.FindMonitor(cfg.DeviceInstanceId);
+                string id = Dev.FindMonitor(cfg.DeviceInstanceId, true);
                 if (id != null && Dev.Problem(id) == 22 && Dev.Enable(id))
                     Log.W("已重新启用监视器设备");
+            }
+            if (!force && !wasInGame && Disp.IsAt(cfg.DeskW, cfg.DeskH, cfg.DeskHz))
+            {
+                Fire();
+                return false;
+            }
+            if (force && Disp.IsAt(cfg.DeskW, cfg.DeskH, cfg.DeskHz))
+            {
+                Log.W("当前已是电脑模式 " + Disp.CurrentText() + "，无需切换");
+                Fire();
+                return false;
             }
             Mode applied;
             int rc;
             if (Disp.Apply(cfg.DeskW, cfg.DeskH, cfg.DeskHz, out applied, out rc))
-                Log.W("手动恢复 -> " + Disp.CurrentText());
+                Log.W((force ? "手动恢复 -> " : "已恢复桌面 -> ") + Disp.CurrentText());
             else
-                Log.W("手动恢复失败: " + Disp.DescribeErr(rc));
+                Log.W((force ? "手动恢复失败: " : "恢复桌面失败: ") + Disp.DescribeErr(rc));
             Fire();
+            return rc == 0;
         }
     }
 }

@@ -13,9 +13,13 @@ namespace akathisia
         Cfg C;
         Engine E;
         NotifyIcon tray;
+        Icon appIcon;
         bool realExit = false;
         bool paused = false;
         bool dwmRounded = false;
+        bool hideOnStart = false;
+        bool shownBalloon = false;
+        List<Mode> cachedModes = new List<Mode>();
 
         Pill pRun, pMode, pDev, pGame;
         Toggle2 tgGuard;
@@ -41,7 +45,9 @@ namespace akathisia
         public MainForm(Cfg c, bool startMin)
         {
             C = c;
+            hideOnStart = startMin;
             Text = AppMeta.Name;
+            AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             int wa = Screen.PrimaryScreen.WorkingArea.Height;
@@ -50,6 +56,7 @@ namespace akathisia
             BackColor = T.Bg;
             Font = T.F(9f);
             DoubleBuffered = true;
+            try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); if (appIcon != null) Icon = appIcon; } catch { }
 
             BuildTitle();
             BuildStatus();
@@ -62,33 +69,50 @@ namespace akathisia
             Log.Line += OnLog;
             Seed();
             if (StartTab > 0 && StartTab < 4) { tabs.SelectedIndex = StartTab; ShowPage(StartTab); }
+            if (AutoRun.SyncPathIfNeeded())
+                Log.W("检测到程序路径变更，已自动修正开机自启路径");
             WarnDevice();
 
             E = new Engine(C);
-            E.Changed += delegate { try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)Refresh2); } catch { } };
+            E.Changed += delegate { try { if (IsHandleCreated && !IsDisposed && Visible) BeginInvoke((Action)Refresh2); } catch { } };
             paused = (C.StartGuard == 0);
             tgGuard.SetSilent(!paused);
+            if (tray != null) tray.Text = AppMeta.Name + " " + AppMeta.Ver + (paused ? " · 已停止" : "");
             if (!paused) E.Start();
 
             tm = new Timer();
             tm.Interval = 700;
-            tm.Tick += delegate { Refresh2(); };
-            tm.Start();
+            tm.Tick += delegate { if (Visible) Refresh2(); };
 
             if (startMin)
             {
                 ShowInTaskbar = false;
-                WindowState = FormWindowState.Minimized;
-                Shown += delegate { try { HideToTray(); } catch { } };
+                pRun.SetActive(false);
+            }
+            else
+            {
+                tm.Start();
             }
             Load += delegate
             {
                 dwmRounded = T.RoundWindow(Handle);
                 RoundMe();
-                Refresh2();
+                if (Visible) Refresh2();
             };
             FormClosing += OnClosing;
             Resize += delegate { RoundMe(); };
+        }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            if (hideOnStart && value)
+            {
+                hideOnStart = false;
+                if (!IsHandleCreated) CreateHandle();
+                base.SetVisibleCore(false);
+                return;
+            }
+            base.SetVisibleCore(value);
         }
 
         protected override void WndProc(ref Message m)
@@ -213,7 +237,14 @@ namespace akathisia
             copy.Left = PW - 146; copy.Top = 0;
             copy.Click += delegate
             {
-                try { Clipboard.SetText(logBox.Box.Text); ShowToast("已复制到剪贴板"); } catch { ShowToast("复制失败"); }
+                try
+                {
+                    string txt = logBox.Box.Text;
+                    if (string.IsNullOrEmpty(txt)) { ShowToast("控制台暂无日志"); return; }
+                    Clipboard.SetText(txt);
+                    ShowToast("已复制到剪贴板");
+                }
+                catch { ShowToast("复制失败"); }
             };
             p.Controls.Add(copy);
 
@@ -244,6 +275,7 @@ namespace akathisia
 
             cbDesk = new Combo2();
             cbDesk.SetBounds(14, 34, half - 28, 36);
+            cbDesk.Changed += delegate { UpdateGameModeHint(); };
             s1.Controls.Add(cbDesk);
 
             Label l1 = new Label();
@@ -275,7 +307,12 @@ namespace akathisia
 
             Btn2 back = new Btn2(); back.Style = 1; back.Text = "立即切回电脑"; back.Width = 122; back.Height = 36;
             back.Left = 152; back.Top = 172;
-            back.Click += delegate { E.RestoreNow(); Refresh2(); ShowToast("已切回电脑分辨率"); };
+            back.Click += delegate
+            {
+                bool changed = E.RestoreNow(true);
+                Refresh2();
+                ShowToast(changed ? "已切回电脑分辨率" : "当前已是电脑分辨率");
+            };
             c.Controls.Add(back);
 
             Btn2 refBtn = new Btn2(); refBtn.Style = 4; refBtn.Text = "刷新列表"; refBtn.Width = 86; refBtn.Height = 36;
@@ -304,7 +341,7 @@ namespace akathisia
             tgFocus.Changed += delegate
             {
                 C.FocusMode = tgFocus.On ? 1 : 0;
-                C.Save();
+                if (!SaveCfg()) return;
                 if (!paused) E.Restart();
                 Log.W("焦点模式 -> " + (C.FocusMode != 0 ? "切出即恢复" : "仅退出恢复"));
                 ShowToast(C.FocusMode != 0 ? "已设为切出游戏即恢复" : "已设为仅进程退出恢复");
@@ -368,7 +405,7 @@ namespace akathisia
             btnBoost.Click += delegate
             {
                 C.NvBoost = (C.NvBoost + 1) % 3;
-                C.Save();
+                if (!SaveCfg()) return;
                 btnBoost.Text = Gpu.BoostModeText(C.NvBoost);
                 if (!paused) E.Restart();
                 gpuBox.Invalidate();
@@ -416,8 +453,8 @@ namespace akathisia
                 Log.W("1440x1080 不在可用模式列表，无法自动切换");
                 return;
             }
-            C.GameW = 1440; C.GameH = 1080; C.GameHz = best;
-            C.Save();
+            C.GameW = 1440; C.GameH = 1080; C.GameHz = best; C.PrepareHz = best;
+            if (!SaveCfg()) return;
             E.C = C;
             if (!paused) E.Restart();
             FillModes();
@@ -439,7 +476,8 @@ namespace akathisia
             tgAuto = r2.Sw;
             tgAuto.Changed += delegate
             {
-                C.AutoStart = tgAuto.On ? 1 : 0; AutoRun.Set(tgAuto.On); C.Save();
+                C.AutoStart = tgAuto.On ? 1 : 0; AutoRun.Set(tgAuto.On);
+                if (!SaveCfg()) return;
                 Log.W(tgAuto.On ? "已开启开机自启" : "已关闭开机自启");
                 ShowToast(tgAuto.On ? "已开启开机自启" : "已关闭开机自启");
             };
@@ -449,7 +487,8 @@ namespace akathisia
             tgMin = r3.Sw;
             tgMin.Changed += delegate
             {
-                C.StartMinimized = tgMin.On ? 1 : 0; C.Save();
+                C.StartMinimized = tgMin.On ? 1 : 0;
+                if (!SaveCfg()) return;
                 ShowToast(tgMin.On ? "启动时将收进托盘" : "启动时将显示界面");
             };
 
@@ -458,7 +497,8 @@ namespace akathisia
             tgStartGuard = r4.Sw;
             tgStartGuard.Changed += delegate
             {
-                C.StartGuard = tgStartGuard.On ? 1 : 0; C.Save();
+                C.StartGuard = tgStartGuard.On ? 1 : 0;
+                if (!SaveCfg()) return;
                 Log.W(tgStartGuard.On ? "已设置：启动后自动守护" : "已设置：启动后不自动守护");
                 ShowToast(tgStartGuard.On ? "启动后会自动守护" : "启动后不自动守护");
             };
@@ -486,7 +526,7 @@ namespace akathisia
 
         void RunWizardAgain()
         {
-            using (SetupForm s = new SetupForm(C))
+            using (SetupForm s = new SetupForm(C, true))
             {
                 if (s.ShowDialog(this) != DialogResult.OK) return;
             }
@@ -546,16 +586,30 @@ namespace akathisia
 
         void ShowToast(string s) { try { toast.Pop(s); } catch { } }
 
+        bool SaveCfg()
+        {
+            string err;
+            if (C.TrySave(out err)) return true;
+            Log.W("保存配置失败: " + err);
+            ShowToast("保存失败，请检查目录写入权限");
+            return false;
+        }
+
         void Seed()
         {
             string tail = Log.Tail(60);
             if (tail.Length == 0) return;
             string[] lines = tail.Replace("\r", "").Split('\n');
-            for (int i = 0; i < lines.Length; i++)
+            logBox.BeginBatch();
+            try
             {
-                if (lines[i].Trim().Length == 0) continue;
-                AppendLine(lines[i]);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (lines[i].Trim().Length == 0) continue;
+                    AppendLine(lines[i]);
+                }
             }
+            finally { logBox.EndBatch(); }
         }
 
         void OnLog(string line)
@@ -602,7 +656,13 @@ namespace akathisia
             {
                 paused = !on;
                 if (on) { E.Start(); Log.W("守护已开启"); ShowToast("守护已开启"); }
-                else { E.Stop(); E.RestoreNow(); Log.W("守护已关闭"); ShowToast("守护已关闭，分辨率已还原"); }
+                else
+                {
+                    E.Stop();
+                    bool restored = E.RestoreNow(false);
+                    Log.W("守护已关闭");
+                    ShowToast(restored ? "守护已关闭，分辨率已还原" : "守护已关闭");
+                }
                 tray.Text = AppMeta.Name + " " + AppMeta.Ver + (paused ? " · 已停止" : "");
                 if (mPause != null) mPause.Text = paused ? "开启守护" : "关闭守护";
                 Refresh2();
@@ -612,7 +672,7 @@ namespace akathisia
 
         void FixDevice()
         {
-            string id = Dev.FindMonitor(C.DeviceInstanceId);
+            string id = Dev.FindMonitor(C.DeviceInstanceId, true);
             if (id != null && Dev.Problem(id) == 0) { ShowToast("显示器设备正常，无需修复"); return; }
             string ps1 = System.IO.Path.Combine(Application.StartupPath, "fix-monitor.ps1");
             if (!System.IO.File.Exists(ps1)) { ShowToast("缺少 fix-monitor.ps1"); return; }
@@ -629,6 +689,7 @@ namespace akathisia
 
         void Refresh2()
         {
+            if (!Visible) return;
             try
             {
                 Mode cur;
@@ -663,34 +724,43 @@ namespace akathisia
 
         void FillModes()
         {
-            List<Mode> all = Disp.All();
-            string[] items = new string[all.Count];
-            for (int i = 0; i < all.Count; i++)
-                items[i] = all[i].W + " × " + all[i].H + "  ·  " + all[i].Hz + " Hz";
+            cachedModes = Disp.All();
+            string[] items = new string[cachedModes.Count];
+            for (int i = 0; i < cachedModes.Count; i++)
+                items[i] = cachedModes[i].W + " × " + cachedModes[i].H + "  ·  " + cachedModes[i].Hz + " Hz";
             cbDesk.Items = items; cbGame.Items = items;
-            int a = Find(all, C.DeskW, C.DeskH, C.DeskHz);
-            int b = Find(all, C.GameW, C.GameH, C.GameHz);
-            if (a < 0) a = Find(all, C.DeskW, C.DeskH, 0);
-            if (b < 0) b = Find(all, C.GameW, C.GameH, 0);
-            if (a < 0 && all.Count > 0) a = 0;
-            if (b < 0 && all.Count > 0) b = 0;
+            int a = Find(cachedModes, C.DeskW, C.DeskH, C.DeskHz);
+            int b = Find(cachedModes, C.GameW, C.GameH, C.GameHz);
+            if (a < 0) a = Find(cachedModes, C.DeskW, C.DeskH, 0);
+            if (b < 0) b = Find(cachedModes, C.GameW, C.GameH, 0);
+            if (a < 0 && cachedModes.Count > 0) a = 0;
+            if (b < 0 && cachedModes.Count > 0) b = 0;
             cbDesk.SetSilentIndex(a);
             cbGame.SetSilentIndex(b);
-            UpdateGameModeHint(all);
+            UpdateGameModeHint(cachedModes);
         }
 
         void UpdateGameModeHint()
         {
-            UpdateGameModeHint(null);
+            UpdateGameModeHint(cachedModes);
         }
 
         void UpdateGameModeHint(List<Mode> all)
         {
             if (lblGameHint == null) return;
-            if (all == null) all = Disp.All();
-            int idx = cbGame.SelectedIndex;
-            int gw = C.GameW, gh = C.GameH;
-            if (idx >= 0 && idx < all.Count) { gw = all[idx].W; gh = all[idx].H; }
+            if (all == null || all.Count == 0) all = cachedModes;
+            int di = cbDesk != null ? cbDesk.SelectedIndex : -1;
+            int gi = cbGame != null ? cbGame.SelectedIndex : -1;
+            int dw = C.DeskW, dh = C.DeskH, dhz = C.DeskHz;
+            int gw = C.GameW, gh = C.GameH, ghz = C.GameHz;
+            if (di >= 0 && di < all.Count) { dw = all[di].W; dh = all[di].H; dhz = all[di].Hz; }
+            if (gi >= 0 && gi < all.Count) { gw = all[gi].W; gh = all[gi].H; ghz = all[gi].Hz; }
+            if (dw == gw && dh == gh && dhz == ghz)
+            {
+                lblGameHint.Text = "与电脑模式相同 · 进游戏不会切换画面";
+                lblGameHint.ForeColor = T.Warn;
+                return;
+            }
             bool std = Gpu.Standard(gw, gh);
             bool boost = Gpu.NeedsBoost(gw, gh, C.NvBoost);
             lblGameHint.Text = std ? "标准模式 · 驱动原生稳定支持" : (boost ? "非标准模式 · 将启用强化切换" : "非标准模式 · 使用普通切换");
@@ -706,18 +776,17 @@ namespace akathisia
 
         void SaveModes()
         {
-            List<Mode> all = Disp.All();
             int a = cbDesk.SelectedIndex, b = cbGame.SelectedIndex;
-            if (a >= 0 && a < all.Count)
-            { C.DeskW = all[a].W; C.DeskH = all[a].H; C.DeskHz = all[a].Hz; }
-            if (b >= 0 && b < all.Count)
-            { C.GameW = all[b].W; C.GameH = all[b].H; C.GameHz = all[b].Hz; }
-            C.Save();
+            if (a >= 0 && a < cachedModes.Count)
+            { C.DeskW = cachedModes[a].W; C.DeskH = cachedModes[a].H; C.DeskHz = cachedModes[a].Hz; }
+            if (b >= 0 && b < cachedModes.Count)
+            { C.GameW = cachedModes[b].W; C.GameH = cachedModes[b].H; C.GameHz = cachedModes[b].Hz; C.PrepareHz = C.GameHz; }
+            if (!SaveCfg()) return;
             E.C = C;
             if (!paused) E.Restart();
             LayoutGpuButtons();
             if (gpuBox != null) gpuBox.Invalidate();
-            UpdateGameModeHint(all);
+            UpdateGameModeHint(cachedModes);
             Log.W("分辨率已保存 | 电脑 " + C.DeskW + "x" + C.DeskH + "@" + C.DeskHz + " | 游戏 " + C.GameW + "x" + C.GameH + "@" + C.GameHz);
             ShowToast("分辨率设置已保存");
             Refresh2();
@@ -732,7 +801,7 @@ namespace akathisia
             string p = Cfg.SanitizeProcList(fProcBox.Box.Text);
             if (p.Length > 0) { C.GameProc = p; fProcBox.Box.Text = p; }
             C.DeviceMode = cbDev.SelectedIndex == 1 ? "toggle" : (cbDev.SelectedIndex == 2 ? "disable" : "keep");
-            C.Save();
+            if (!SaveCfg()) return;
             nDeb.Box.Text = C.FocusDebounceMs.ToString();
             nSet.Box.Text = C.SettleMs.ToString();
             E.C = C;
@@ -745,7 +814,7 @@ namespace akathisia
         void BuildTray()
         {
             tray = new NotifyIcon();
-            try { tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { tray.Icon = SystemIcons.Application; }
+            tray.Icon = appIcon != null ? appIcon : SystemIcons.Application;
             tray.Text = AppMeta.Name + " " + AppMeta.Ver;
             tray.Visible = true;
 
@@ -753,7 +822,7 @@ namespace akathisia
             m.Renderer = new DarkMenu();
             m.Items.Add(MenuItem("显示主界面", delegate { ShowMain(); }));
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(MenuItem("立即切回电脑分辨率", delegate { E.RestoreNow(); Refresh2(); }));
+            m.Items.Add(MenuItem("立即切回电脑分辨率", delegate { E.RestoreNow(true); Refresh2(); }));
             mPause = MenuItem(paused ? "开启守护" : "关闭守护", delegate { tgGuard.On = !tgGuard.On; });
             m.Items.Add(mPause);
             mAuto = MenuItem("开机自启", delegate { });
@@ -790,29 +859,49 @@ namespace akathisia
 
         void ShowMain()
         {
+            hideOnStart = false;
             Show();
+            if (!dwmRounded)
+            {
+                dwmRounded = T.RoundWindow(Handle);
+                RoundMe();
+            }
             ShowInTaskbar = true;
             WindowState = FormWindowState.Normal;
             Activate();
+            if (pRun != null) pRun.SetActive(true);
+            if (tm != null && !tm.Enabled) tm.Start();
             Refresh2();
         }
 
         void HideToTray()
         {
+            HideToTray(false);
+        }
+
+        void HideToTray(bool silent)
+        {
+            if (tm != null && tm.Enabled) tm.Stop();
+            if (pRun != null) pRun.SetActive(false);
             Hide();
             ShowInTaskbar = false;
             if (tray != null && tray.Visible == false) tray.Visible = true;
-            try { tray.ShowBalloonTip(1200, AppMeta.Name, "已收进托盘，游戏时自动切换分辨率", ToolTipIcon.Info); } catch { }
+            if (!silent && !shownBalloon)
+            {
+                shownBalloon = true;
+                try { tray.ShowBalloonTip(1200, AppMeta.Name, "已收进托盘，后台零打扰待命", ToolTipIcon.Info); } catch { }
+            }
         }
 
         void OnClosing(object s, FormClosingEventArgs e)
         {
-            if (!realExit) { e.Cancel = true; HideToTray(); return; }
+            if (!realExit) { e.Cancel = true; HideToTray(false); return; }
             try { Log.Line -= OnLog; } catch { }
-            try { E.Stop(); } catch { }
-            try { E.RestoreNow(); } catch { }
-            try { tray.Visible = false; tray.Dispose(); } catch { }
             try { tm.Stop(); tm.Dispose(); } catch { }
+            try { E.Stop(); } catch { }
+            try { E.RestoreNow(false); } catch { }
+            try { tray.Visible = false; tray.Dispose(); } catch { }
+            try { if (appIcon != null) { appIcon.Dispose(); appIcon = null; } } catch { }
         }
     }
 

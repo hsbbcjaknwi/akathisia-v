@@ -576,6 +576,7 @@ namespace akathisia
         public bool Dot = false;
         public int RightPad = 0;
         public bool Breathing = false;
+        bool active = true;
         float phase = 0f;
         Timer tm;
 
@@ -586,15 +587,28 @@ namespace akathisia
             tm = new Timer(); tm.Interval = 50;
             tm.Tick += delegate
             {
-                if (Breathing) { phase += 0.11f; if (phase > 6.2832f) phase -= 6.2832f; Invalidate(); }
+                if (Breathing && active) { phase += 0.11f; if (phase > 6.2832f) phase -= 6.2832f; Invalidate(); }
             };
+        }
+        public void SetActive(bool on)
+        {
+            if (active == on) return;
+            active = on;
+            if (!active)
+            {
+                if (tm != null && tm.Enabled) tm.Stop();
+            }
+            else if (Breathing && tm != null && !tm.Enabled)
+            {
+                tm.Start();
+            }
         }
         public void Set(string val, Color c, bool breathing)
         {
             if (Val == val && ValColor == c && Breathing == breathing) return;
             Val = val; ValColor = c; Breathing = breathing;
-            if (breathing && !tm.Enabled) tm.Start();
-            if (!breathing && tm.Enabled) tm.Stop();
+            if (breathing && active && !tm.Enabled) tm.Start();
+            if ((!breathing || !active) && tm.Enabled) tm.Stop();
             Invalidate();
         }
         protected override void OnPaint(PaintEventArgs e)
@@ -755,6 +769,27 @@ namespace akathisia
 
         public RichTextBox Box;
         bool dragging = false;
+        bool batching = false;
+
+        public void BeginBatch() { batching = true; }
+        public void EndBatch()
+        {
+            batching = false;
+            try
+            {
+                Box.SelectionStart = Box.TextLength;
+                Box.ScrollToCaret();
+            }
+            catch { }
+            Invalidate();
+        }
+
+        bool IsNearBottom()
+        {
+            int total, vis, first;
+            ScrollMetrics(out total, out vis, out first);
+            return first + vis >= total - 2;
+        }
 
         public LogBox()
         {
@@ -848,6 +883,11 @@ namespace akathisia
 
         public void Append(string time, string msg, Color c)
         {
+            bool follow = batching || IsNearBottom();
+            int prevFirst = 0;
+            if (!follow && Box.IsHandleCreated)
+                prevFirst = (int)SendMessage(Box.Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero);
+
             if (Box.TextLength > 180000)
             {
                 Box.Select(0, 90000);
@@ -861,9 +901,21 @@ namespace akathisia
             Box.AppendText(time + "  ");
             Box.SelectionColor = c;
             Box.AppendText(msg + Environment.NewLine);
-            Box.SelectionStart = Box.TextLength;
-            Box.ScrollToCaret();
-            Invalidate();
+            if (!batching)
+            {
+                if (follow)
+                {
+                    Box.SelectionStart = Box.TextLength;
+                    Box.ScrollToCaret();
+                }
+                else if (Box.IsHandleCreated)
+                {
+                    int curFirst = (int)SendMessage(Box.Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero);
+                    int delta = prevFirst - curFirst;
+                    if (delta != 0) SendMessage(Box.Handle, EM_LINESCROLL, IntPtr.Zero, (IntPtr)delta);
+                }
+                Invalidate();
+            }
         }
 
         public void Clear() { Box.Clear(); Invalidate(); }

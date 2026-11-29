@@ -38,13 +38,18 @@ namespace akathisia
         static void Main(string[] args)
         {
             ActivateMsgId = RegisterWindowMessage("akathisia_v_activate_v1");
-            bool min = Has(args, "--minimized");
+            bool argMin = Has(args, "--minimized");
+            bool hasTabArg = false;
             for (int ai = 0; ai < args.Length; ai++)
             {
                 if (args[ai] != null && args[ai].StartsWith("--tab=", StringComparison.OrdinalIgnoreCase))
                 {
                     int tn;
-                    if (int.TryParse(args[ai].Substring(6), out tn) && tn >= 0 && tn < 4) MainForm.StartTab = tn;
+                    if (int.TryParse(args[ai].Substring(6), out tn) && tn >= 0 && tn < 4)
+                    {
+                        MainForm.StartTab = tn;
+                        hasTabArg = true;
+                    }
                 }
             }
 
@@ -75,7 +80,14 @@ namespace akathisia
             {
                 try { AttachConsole(-1); } catch { }
                 Cfg cr = Cfg.Load();
-                if (Has(args, "--autosetup")) { cr.Save(); Say("配置已写入 " + Cfg.IniPath); return; }
+                if (Has(args, "--autosetup"))
+                {
+                    string err;
+                    Say(cr.TrySave(out err)
+                        ? "配置已写入 " + Cfg.IniPath + " (电脑 " + cr.DeskW + "x" + cr.DeskH + "@" + cr.DeskHz + " | 游戏 " + cr.GameW + "x" + cr.GameH + "@" + cr.GameHz + ")"
+                        : "配置写入失败: " + err);
+                    return;
+                }
                 if (Has(args, "--set-desk"))
                 {
                     Mode m; int rc;
@@ -131,29 +143,35 @@ namespace akathisia
                 Log.W("[致命异常] " + (ex == null ? "unknown" : ex.Message + " | " + ex.StackTrace));
             };
 
-            bool first = !Cfg.Exists();
-            Cfg c = Cfg.Load();
-
-            if (first)
-            {
-                using (SetupForm s = new SetupForm(c))
-                {
-                    if (s.ShowDialog() != DialogResult.OK) return;
-                }
-                c = Cfg.Load();
-                min = false;
-            }
-
             bool created = false;
             using (Mutex mtx = new Mutex(true, "Global\\akathisia_v_single_v1", out created))
             {
                 if (!created)
                 {
-                    if (!min && ActivateMsgId != 0)
+                    if (!argMin && ActivateMsgId != 0)
                         PostMessage(new IntPtr(0xFFFF), ActivateMsgId, IntPtr.Zero, IntPtr.Zero);
                     return;
                 }
-                Application.Run(new MainForm(c, min));
+
+                bool first = !Cfg.Exists();
+                Cfg c = Cfg.Load();
+                bool startMin;
+
+                if (first)
+                {
+                    using (SetupForm s = new SetupForm(c, false))
+                    {
+                        if (s.ShowDialog() != DialogResult.OK) return;
+                    }
+                    c = Cfg.Load();
+                    startMin = false;
+                }
+                else
+                {
+                    startMin = argMin || (!hasTabArg && c.StartMinimized != 0);
+                }
+
+                Application.Run(new MainForm(c, startMin));
             }
         }
     }
