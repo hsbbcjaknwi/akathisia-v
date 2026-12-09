@@ -91,7 +91,7 @@ namespace akathisia
                 if (Has(args, "--set-desk"))
                 {
                     Mode m; int rc;
-                    Say(Disp.Apply(cr.DeskW, cr.DeskH, cr.DeskHz, out m, out rc)
+                    Say(Disp.Apply(cr.DeskW, cr.DeskH, cr.DeskHz, false, out m, out rc)
                         ? "已切到电脑 " + Disp.CurrentText()
                         : "切换失败: " + Disp.DescribeErr(rc));
                     return;
@@ -99,9 +99,13 @@ namespace akathisia
                 if (Has(args, "--set-game"))
                 {
                     Mode m; int rc;
-                    Say(Disp.Apply(cr.GameW, cr.GameH, cr.GameHz, out m, out rc)
-                        ? "已切到游戏 " + Disp.CurrentText()
-                        : "切换失败: " + Disp.DescribeErr(rc));
+                    bool ok = Disp.Apply(cr.GameW, cr.GameH, cr.GameHz, cr.StretchFix != 0, out m, out rc);
+                    if (ok && cr.StretchFix != 0 && (m.W != cr.DeskW || m.H != cr.DeskH))
+                    {
+                        uint prevSc; bool scChanged;
+                        Disp.EnsureStretchedScaling(out prevSc, out scChanged);
+                    }
+                    Say(ok ? "已切到游戏 " + Disp.CurrentText() : "切换失败: " + Disp.DescribeErr(rc));
                     return;
                 }
                 if (Has(args, "--status"))
@@ -110,8 +114,10 @@ namespace akathisia
                     string id0 = Dev.FindMonitor(cr.DeviceInstanceId);
                     Say("版本     : " + AppMeta.Name + " " + AppMeta.Ver);
                     Say("当前模式 : " + Disp.CurrentText());
+                    Say("CCD 缩放 : " + Disp.ScalingName(Disp.GetPrimaryScaling()));
                     Say("电脑目标 : " + cr.DeskW + "x" + cr.DeskH + "@" + cr.DeskHz);
                     Say("游戏目标 : " + cr.GameW + "x" + cr.GameH + "@" + cr.GameHz);
+                    Say("防吞拉伸 : " + (cr.StretchFix != 0 ? "开启" : "关闭"));
                     Say("游戏进程 : " + (pid0 == 0 ? "未运行" : cr.GameProc + " pid=" + pid0));
                     Say("监视器   : " + (id0 == null ? "未找到" : id0));
                     Say("设备状态 : problem=" + (id0 == null ? 0 : (int)Dev.Problem(id0)));

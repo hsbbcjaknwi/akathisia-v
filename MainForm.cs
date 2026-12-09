@@ -28,7 +28,7 @@ namespace akathisia
         Panel[] pages;
         Combo2 cbDesk, cbGame, cbDev;
         Label lblGameHint;
-        Toggle2 tgFocus, tgAuto, tgMin, tgStartGuard;
+        Toggle2 tgFocus, tgAuto, tgMin, tgStartGuard, tgStretch;
         Num2 nDeb, nSet, fProcBox;
         Btn2 btnBoost, btnUse1440;
         Panel gpuBox;
@@ -320,8 +320,30 @@ namespace akathisia
             refBtn.Click += delegate { FillModes(); ShowToast("已刷新系统显示模式"); };
             c.Controls.Add(refBtn);
 
+            Label lblStretch = new Label();
+            lblStretch.Text = "全屏/窗口化防吞拉伸";
+            lblStretch.Font = T.F(8.6f); lblStretch.ForeColor = T.Sub;
+            lblStretch.TextAlign = ContentAlignment.MiddleRight;
+            lblStretch.SetBounds(PW - 20 - 44 - 156, 180, 148, 20);
+            lblStretch.BackColor = Color.Transparent;
+            c.Controls.Add(lblStretch);
+
+            tgStretch = new Toggle2();
+            tgStretch.SetSilent(C.StretchFix != 0);
+            tgStretch.Left = PW - 20 - 44; tgStretch.Top = 178;
+            tgStretch.Changed += delegate
+            {
+                C.StretchFix = tgStretch.On ? 1 : 0;
+                if (!SaveCfg()) return;
+                E.C = C;
+                if (!paused) E.Restart();
+                Log.W("全屏/窗口化防吞拉伸 -> " + (C.StretchFix != 0 ? "已开启" : "已关闭"));
+                ShowToast(C.StretchFix != 0 ? "已开启全屏/窗口化防吞拉伸" : "已关闭防吞拉伸（仅切分辨率）");
+            };
+            c.Controls.Add(tgStretch);
+
             Label tip = new Label();
-            tip.Text = "前提：两个分辨率都需在系统驱动列表里存在；游戏内保持「窗口化全屏」+ 纵横比「填充」。\n列表来自显示器当前 EDID/驱动上报的 32 位色模式。";
+            tip.Text = "支持游戏内「全屏」与「窗口化全屏」双模式正确拉伸：内置驱动拉伸标志 + CCD 铺满 + 窗口对齐防吞画面。\n建议游戏内纵横比选「填充」；列表来自显示器当前 EDID/驱动上报的 32 位色模式。";
             tip.Font = T.F(8.2f); tip.ForeColor = T.Dim;
             tip.SetBounds(20, 224, PW - 40, 44); tip.BackColor = Color.Transparent;
             c.Controls.Add(tip);
@@ -541,6 +563,7 @@ namespace akathisia
             tgAuto.SetSilent(AutoRun.IsOn());
             tgMin.SetSilent(C.StartMinimized != 0);
             tgStartGuard.SetSilent(C.StartGuard != 0);
+            if (tgStretch != null) tgStretch.SetSilent(C.StretchFix != 0);
             LayoutGpuButtons();
             gpuBox.Invalidate();
             if (!paused) E.Restart();

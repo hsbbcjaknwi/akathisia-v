@@ -239,7 +239,7 @@ namespace akathisia
             uint monPb = monId == null ? 0 : Dev.Problem(monId);
             string monText = monId == null ? "未找到" : (monPb == 22 ? "已禁用(22，进主界面可一键修复)" : (monPb == 0 ? "正常" : "异常(" + monPb + ")"));
             Color envTone = (monPb == 22 || monPb != 0) ? T.Warn : T.Accent2;
-            string envBody = "当前桌面：" + curText + "   ·   输出显卡：" + Gpu.Name() + "\n显示器设备：" + monText + "   ·   游戏内请设「窗口化全屏」+ 纵横比「填充」";
+            string envBody = "当前桌面：" + curText + "   ·   输出显卡：" + Gpu.Name() + "\n显示器设备：" + monText + "   ·   全屏 / 窗口化全屏均已自动适配拉伸（建议纵横比选「填充」）";
             Hint(p, 0, 168, cw, 102, "当前环境快速检测", envBody, envTone);
         }
 

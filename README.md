@@ -3,7 +3,7 @@
 🎯 专为《无畏契约（VALORANT）》拉伸分辨率玩家做的轻量小工具——**进游戏自动切到你的拉伸分辨率，Alt+Tab 切出回消息或退游戏立刻恢复正常桌面分辨率**，再也不用每次手动去系统显示设置里来回改。
 
 - ⬇️ 下载最新版：[GitHub Releases](https://github.com/hsbbcjaknwi/akathisia-v/releases/latest)
-- 📌 版本：`1.5` · 作者：`hsbbcjaknwi` · 更新日期：`2026-11-29`
+- 📌 版本：`1.6` · 作者：`hsbbcjaknwi` · 更新日期：`2026-12-09`
 
 ---
 
@@ -24,9 +24,9 @@
 
 ## ✨ 为什么用 akathisia-v？（核心优势）
 
-- 🪶 **极致轻量化**：整个主程序单文件仅约 **134 KB**，不套 Electron 壳、无需安装额外运行库，常驻右下角托盘零 UI 轮询唤醒、几乎零存在感。
+- 🪶 **极致轻量化**：整个主程序单文件仅约 **142 KB**，不套 Electron 壳、无需安装额外运行库，常驻右下角托盘零 UI 轮询唤醒、几乎零存在感。
 - ⚡ **全自动无感切换**：进游戏自动切拉伸，Alt+Tab 切出回消息/看网页或退游戏立刻恢复正常桌面分辨率，不用每次手动改系统设置。
-- 🎯 **专为 N 卡与拉伸痛点打磨**：内置 N 卡非标准拉伸分辨率强化切换与二次防回滚校验，提供 `1440×1080` 一键切换，还自带监视器被禁用（黑屏/休眠唤醒失败）一键修复。
+- 🎯 **全屏 / 窗口化全屏双模式无吞画面**：无论游戏里选「全屏」还是「窗口化全屏」，均自动启用驱动拉伸标志（`DMDFO_STRETCH`）、Windows CCD 强制铺满与防吞画面窗口对齐，告别左右黑边与右侧画面被裁；内置 N 卡非标准分辨率强化、一键 `1440×1080` 与监视器禁用一键修复。
 - 🧩 **绿色免安装、无残留**：解压双击即用，配置和日志全放同目录，不想用了关掉自启直接删文件夹即可。
 - 🎮 **支持多游戏守护**：默认开箱适配《无畏契约（VALORANT）》，也支持逗号分隔同时守护其他 FPS 游戏。
 - 🌙 **纯粹简洁无打扰**：紧凑暗色界面、Win11 原生圆角，完全离线、零广告、零弹窗。
@@ -38,11 +38,11 @@
 ### ✅ 开始前只需要确认 2 件事
 
 1. **系统里有你的拉伸分辨率**：在显卡控制面板或 Windows 显示设置里，能找到你常用的拉伸分辨率（比如 `1568×1080` 或 `1440×1080`）。如果找不到，下面常见问题里有添加方法。
-2. **游戏内画面设置**：《无畏契约》设置 → 画面 → 显示模式选 **「窗口化全屏」**，纵横比方法选 **「填充」**。
+2. **游戏内画面设置**：《无畏契约》设置 → 画面 → 显示模式选 **「全屏」或「窗口化全屏」均可**（1.6 起双模式均自动适配防吞拉伸），纵横比方法建议选 **「填充」**。
 
 ### 📋 使用 3 步走
 
-1. 打开 [Releases 页面](https://github.com/hsbbcjaknwi/akathisia-v/releases/latest)，下载 **`akathisia-v-1.5.zip`** 并解压到任意独立文件夹（请不要直接在压缩包预览里双击运行），然后双击 **`akathisia-v.exe`**。
+1. 打开 [Releases 页面](https://github.com/hsbbcjaknwi/akathisia-v/releases/latest)，下载 **`akathisia-v-1.6.zip`** 并解压到任意独立文件夹（请不要直接在压缩包预览里双击运行），然后双击 **`akathisia-v.exe`**。
 2. 第一次运行会弹出 4 步引导：选好 **「① 电脑 · 平时使用的分辨率」**（例如 `1920×1080`）和 **「② 游戏 · 进游戏切换的分辨率」**（例如 `1568×1080`），其他保持默认，一路点「下一步」到「开始使用」。
 3. 正常启动《无畏契约》即可自动切换。点窗口右上角 `✕` 会缩到右下角系统托盘安静待命；右键托盘图标可以随时一键切回桌面、开启/关闭守护、设置开机自启或彻底退出。
 
@@ -107,8 +107,8 @@
 
 | DLL | 调用的 API | 实际用途 |
 | --- | --- | --- |
-| `user32.dll` | `EnumDisplaySettingsExW`、`ChangeDisplaySettingsExW`、`EnumDisplayDevicesW` | 枚举并切换系统显示模式 |
-| `user32.dll` | `GetForegroundWindow`、`GetWindowThreadProcessId` | 获取当前前台窗口所属 PID，判断是否切回桌面 |
+| `user32.dll` | `EnumDisplaySettingsExW`、`ChangeDisplaySettingsExW`、`EnumDisplayDevicesW`、`GetDisplayConfigBufferSizes`、`QueryDisplayConfig`、`SetDisplayConfig` | 枚举/切换系统显示模式并强制设置全屏拉伸缩放（`DMDFO_STRETCH` + `DISPLAYCONFIG_SCALING_STRETCHED`） |
+| `user32.dll` | `GetForegroundWindow`、`GetWindowThreadProcessId`、`GetWindowRect`、`GetWindowLongW`、`IsIconic`、`MonitorFromWindow`、`GetMonitorInfoW`、`SetWindowPos`、`SendNotifyMessageW` | 获取前台窗口 PID 与矩形边界，防止切换分辨率后游戏窗口溢出屏幕造成「吞画面」 |
 | `user32.dll` | `RegisterWindowMessage`、`PostMessage`、`ReleaseCapture`、`SendMessage` | 单实例唤醒、无边框拖拽与控制台滚动条位置同步 |
 | `kernel32.dll` | `CreateToolhelp32Snapshot`、`Process32FirstW`、`Process32NextW`、`CloseHandle`、`AttachConsole` | 从系统只读进程快照表匹配进程名（**全程序 0 次 `OpenProcess`**，不向游戏申请任何进程句柄） |
 | `setupapi.dll` / `cfgmgr32.dll` | `SetupDi*`、`CM_*` | 枚举显卡型号与监视器状态（默认 `DeviceMode=keep` 时不动任何设备节点） |
@@ -172,6 +172,7 @@ PrepareW=1280       ; 过渡引导分辨率宽（0 表示跳过）
 PrepareH=882        ; 过渡引导分辨率高
 PrepareHz=220
 PrepareWaitMs=2200  ; 引导等待时间（ms）
+StretchFix=1        ; 1=开启全屏/窗口化通用防吞拉伸（DMDFO_STRETCH + CCD铺满 + 窗口对齐）  0=仅切分辨率
 
 [行为]
 FocusMode=1         ; 1=切出游戏即恢复桌面  0=仅进程退出时恢复
@@ -217,7 +218,7 @@ akathisia-v.exe --autosetup      仅写入默认配置文件，不打开界面
 
 | 文件 | 说明 |
 | --- | --- |
-| `akathisia-v.exe` | 主程序，单文件无外部依赖（约 134 KB） |
+| `akathisia-v.exe` | 主程序，单文件无外部依赖（约 142 KB） |
 | `akathisia-v.ini` | 配置文件，首次运行向导后生成（兼容旧 `akathisia.ini`） |
 | `akathisia-v.log` | 运行日志，超过 512 KB 自动轮转为 `akathisia-v.log.old` |
 | `fix-monitor.ps1` | 监视器设备修复脚本（需管理员权限） |
@@ -234,7 +235,8 @@ akathisia-v.exe --autosetup      仅写入默认配置文件，不打开界面
 | 1.3 | N 卡识别、非标准分辨率强化切换、二次校验与 1440×1080 快捷切换 |
 | 1.4 | 更名为 `akathisia-v` 并更换现代 V 字图标；界面紧凑化重构（`740×490` + Win11 DWM 原生圆角 + 暗色滚动条 + GDI 资源清理）；修复状态圆点透明度崩溃、行为页标签遮挡与显卡文字重叠；修复设备策略保存与 `toggle` 退出恢复；可中断等待、**`0 OpenProcess` 前台快照缓存**；支持多游戏进程、日志轮转与单实例唤醒；修复 `fix-monitor.ps1` 硬编码设备 ID |
 | 1.5 | **性能优化**：托盘隐藏时停止 UI 轮询与呼吸动画定时器，前台进程改用窗口句柄+PID 联合缓存，监视器枚举与显示模式列表缓存，控制台批量加载与智能滚底；**引导初始化重构**：智能检测当前桌面分辨率与可用拉伸模式（告别 220Hz 硬编码）、欢迎页环境自检、分辨率页同模式预警与重配模式防误清空；**稳定性修复**：修复「启动时最小化」未生效与启动闪窗、前置单实例互斥锁、精确时间防抖、非 220Hz 屏引导模式兼容、切屏互斥锁与按需桌面还原、主输出显卡识别、配置原子写入与自启路径自动修正 |
+| 1.6 | **全屏 / 窗口化全屏双模式正确拉伸与防吞画面**：切换游戏模式时优先匹配并显式启用 `DEVMODE` 拉伸标志（`DMDFO_STRETCH`）+ Windows CCD `DISPLAYCONFIG_SCALING_STRETCHED` 强制铺满（退出自动还原原缩放）；新增纯 `user32` 窗口几何对齐 `WinFit`（0 `OpenProcess`），切换后与局内切换显示模式时自动修正溢出/偏移窗口并发送 `WM_DISPLAYCHANGE` 通知，避免右侧或底部画面被裁；分辨率页新增「全屏/窗口化防吞拉伸」开关（`StretchFix`，默认开启），`--status` 新增 CCD 缩放状态输出 |
 
 ---
 
-作者 `hsbbcjaknwi` · 版本 `1.5` · `2026-11-29`
+作者 `hsbbcjaknwi` · 版本 `1.6` · `2026-12-09`
