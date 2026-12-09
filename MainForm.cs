@@ -343,7 +343,7 @@ namespace akathisia
             c.Controls.Add(tgStretch);
 
             Label tip = new Label();
-            tip.Text = "支持游戏内「全屏」与「窗口化全屏」双模式正确拉伸：内置驱动拉伸标志 + CCD 铺满 + 窗口对齐防吞画面。\n建议游戏内纵横比选「填充」；列表来自显示器当前 EDID/驱动上报的 32 位色模式。";
+            tip.Text = "支持游戏内「全屏」与「窗口化全屏」双模式正确拉伸：内置注册表同步切换 + DMDFO_STRETCH + 启动预切换。\n建议游戏内纵横比选「填充」；列表来自显示器当前 EDID/驱动上报的 32 位色模式。";
             tip.Font = T.F(8.2f); tip.ForeColor = T.Dim;
             tip.SetBounds(20, 224, PW - 40, 44); tip.BackColor = Color.Transparent;
             c.Controls.Add(tip);
@@ -918,7 +918,7 @@ namespace akathisia
 
         void OnClosing(object s, FormClosingEventArgs e)
         {
-            if (!realExit) { e.Cancel = true; HideToTray(false); return; }
+            if (!realExit && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideToTray(false); return; }
             try { Log.Line -= OnLog; } catch { }
             try { tm.Stop(); tm.Dispose(); } catch { }
             try { E.Stop(); } catch { }

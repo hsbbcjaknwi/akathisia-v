@@ -26,7 +26,7 @@
 
 - 🪶 **极致轻量化**：整个主程序单文件仅约 **142 KB**，不套 Electron 壳、无需安装额外运行库，常驻右下角托盘零 UI 轮询唤醒、几乎零存在感。
 - ⚡ **全自动无感切换**：进游戏自动切拉伸，Alt+Tab 切出回消息/看网页或退游戏立刻恢复正常桌面分辨率，不用每次手动改系统设置。
-- 🎯 **全屏 / 窗口化全屏双模式无吞画面**：无论游戏里选「全屏」还是「窗口化全屏」，均自动启用驱动拉伸标志（`DMDFO_STRETCH`）、Windows CCD 强制铺满与防吞画面窗口对齐，告别左右黑边与右侧画面被裁；内置 N 卡非标准分辨率强化、一键 `1440×1080` 与监视器禁用一键修复。
+- 🎯 **全屏 / 窗口化全屏双模式无吞画面**：无论游戏里选「全屏」还是「窗口化全屏」，均通过系统级持久化显示切换（`CDS_UPDATEREGISTRY`）、`DMDFO_STRETCH` 拉伸标志、Windows CCD 原生目标信号铺满与游戏启动预切换，彻底告别左右黑边与右侧画面被裁；内置 N 卡非标准分辨率强化、一键 `1440×1080` 与监视器禁用一键修复。
 - 🧩 **绿色免安装、无残留**：解压双击即用，配置和日志全放同目录，不想用了关掉自启直接删文件夹即可。
 - 🎮 **支持多游戏守护**：默认开箱适配《无畏契约（VALORANT）》，也支持逗号分隔同时守护其他 FPS 游戏。
 - 🌙 **纯粹简洁无打扰**：紧凑暗色界面、Win11 原生圆角，完全离线、零广告、零弹窗。
@@ -38,7 +38,7 @@
 ### ✅ 开始前只需要确认 2 件事
 
 1. **系统里有你的拉伸分辨率**：在显卡控制面板或 Windows 显示设置里，能找到你常用的拉伸分辨率（比如 `1568×1080` 或 `1440×1080`）。如果找不到，下面常见问题里有添加方法。
-2. **游戏内画面设置**：《无畏契约》设置 → 画面 → 显示模式选 **「全屏」或「窗口化全屏」均可**（1.6 起双模式均自动适配防吞拉伸），纵横比方法建议选 **「填充」**。
+2. **游戏内画面设置**：《无畏契约》设置 → 画面 → 显示模式选 **「全屏」或「窗口化全屏」均可**（1.6 起双模式均自动适配防吞拉伸），纵横比方法建议选 **「填充」**；使用「全屏」模式时请先开好 `akathisia-v`（触发启动预切换）并在游戏内选中相同的目标拉伸分辨率。
 
 ### 📋 使用 3 步走
 
@@ -107,8 +107,8 @@
 
 | DLL | 调用的 API | 实际用途 |
 | --- | --- | --- |
-| `user32.dll` | `EnumDisplaySettingsExW`、`ChangeDisplaySettingsExW`、`EnumDisplayDevicesW`、`GetDisplayConfigBufferSizes`、`QueryDisplayConfig`、`SetDisplayConfig` | 枚举/切换系统显示模式并强制设置全屏拉伸缩放（`DMDFO_STRETCH` + `DISPLAYCONFIG_SCALING_STRETCHED`） |
-| `user32.dll` | `GetForegroundWindow`、`GetWindowThreadProcessId`、`GetWindowRect`、`GetWindowLongW`、`IsIconic`、`MonitorFromWindow`、`GetMonitorInfoW`、`SetWindowPos`、`SendNotifyMessageW` | 获取前台窗口 PID 与矩形边界，防止切换分辨率后游戏窗口溢出屏幕造成「吞画面」 |
+| `user32.dll` | `EnumDisplaySettingsExW`、`ChangeDisplaySettingsExW`、`EnumDisplayDevicesW`、`GetDisplayConfigBufferSizes`、`QueryDisplayConfig`、`SetDisplayConfig` | 枚举/切换系统显示模式并强制设置全屏拉伸缩放（`CDS_UPDATEREGISTRY` + `DMDFO_STRETCH` + `DISPLAYCONFIG_SCALING_STRETCHED`） |
+| `user32.dll` | `GetForegroundWindow`、`GetWindowThreadProcessId` | 获取当前前台窗口所属 PID，判断是否切回桌面（绝不修改或操作游戏窗口） |
 | `user32.dll` | `RegisterWindowMessage`、`PostMessage`、`ReleaseCapture`、`SendMessage` | 单实例唤醒、无边框拖拽与控制台滚动条位置同步 |
 | `kernel32.dll` | `CreateToolhelp32Snapshot`、`Process32FirstW`、`Process32NextW`、`CloseHandle`、`AttachConsole` | 从系统只读进程快照表匹配进程名（**全程序 0 次 `OpenProcess`**，不向游戏申请任何进程句柄） |
 | `setupapi.dll` / `cfgmgr32.dll` | `SetupDi*`、`CM_*` | 枚举显卡型号与监视器状态（默认 `DeviceMode=keep` 时不动任何设备节点） |
@@ -172,7 +172,7 @@ PrepareW=1280       ; 过渡引导分辨率宽（0 表示跳过）
 PrepareH=882        ; 过渡引导分辨率高
 PrepareHz=220
 PrepareWaitMs=2200  ; 引导等待时间（ms）
-StretchFix=1        ; 1=开启全屏/窗口化通用防吞拉伸（DMDFO_STRETCH + CCD铺满 + 窗口对齐）  0=仅切分辨率
+StretchFix=1        ; 1=开启全屏/窗口化通用防吞拉伸（注册表同步 + DMDFO_STRETCH + CCD铺满 + 启动预切换）  0=仅切分辨率
 
 [行为]
 FocusMode=1         ; 1=切出游戏即恢复桌面  0=仅进程退出时恢复
@@ -235,7 +235,7 @@ akathisia-v.exe --autosetup      仅写入默认配置文件，不打开界面
 | 1.3 | N 卡识别、非标准分辨率强化切换、二次校验与 1440×1080 快捷切换 |
 | 1.4 | 更名为 `akathisia-v` 并更换现代 V 字图标；界面紧凑化重构（`740×490` + Win11 DWM 原生圆角 + 暗色滚动条 + GDI 资源清理）；修复状态圆点透明度崩溃、行为页标签遮挡与显卡文字重叠；修复设备策略保存与 `toggle` 退出恢复；可中断等待、**`0 OpenProcess` 前台快照缓存**；支持多游戏进程、日志轮转与单实例唤醒；修复 `fix-monitor.ps1` 硬编码设备 ID |
 | 1.5 | **性能优化**：托盘隐藏时停止 UI 轮询与呼吸动画定时器，前台进程改用窗口句柄+PID 联合缓存，监视器枚举与显示模式列表缓存，控制台批量加载与智能滚底；**引导初始化重构**：智能检测当前桌面分辨率与可用拉伸模式（告别 220Hz 硬编码）、欢迎页环境自检、分辨率页同模式预警与重配模式防误清空；**稳定性修复**：修复「启动时最小化」未生效与启动闪窗、前置单实例互斥锁、精确时间防抖、非 220Hz 屏引导模式兼容、切屏互斥锁与按需桌面还原、主输出显卡识别、配置原子写入与自启路径自动修正 |
-| 1.6 | **全屏 / 窗口化全屏双模式正确拉伸与防吞画面**：切换游戏模式时优先匹配并显式启用 `DEVMODE` 拉伸标志（`DMDFO_STRETCH`）+ Windows CCD `DISPLAYCONFIG_SCALING_STRETCHED` 强制铺满（退出自动还原原缩放）；新增纯 `user32` 窗口几何对齐 `WinFit`（0 `OpenProcess`），切换后与局内切换显示模式时自动修正溢出/偏移窗口并发送 `WM_DISPLAYCHANGE` 通知，避免右侧或底部画面被裁；分辨率页新增「全屏/窗口化防吞拉伸」开关（`StretchFix`，默认开启），`--status` 新增 CCD 缩放状态输出 |
+| 1.6 | **全屏 / 窗口化全屏双模式正确拉伸与防吞画面**：改用与 Windows「显示设置」一致的 `CDS_UPDATEREGISTRY` 持久化切换 + `DMDFO_STRETCH` 拉伸标志 + Windows CCD 原生目标信号全屏拉伸（退出/关机自动写回桌面）；新增游戏启动预切换（进程出现即提前切好拉伸模式，规避全屏画布先按 1920 初始化导致的右侧吞画面）；零触碰游戏窗口（不调用 `SetWindowPos` / 0 `OpenProcess`）；**流畅度与稳定性修复**：非强化模式校验从 1500ms 提速至 180ms、修复切出桌面瞬间误触发外部改动重切导致二次闪屏、修复系统关机/注销被托盘拦截、预切换宽限期支持进程早退即时还原；分辨率页新增「全屏/窗口化防吞拉伸」开关（`StretchFix`），`--status` 新增 CCD 缩放状态输出 |
 
 ---
 

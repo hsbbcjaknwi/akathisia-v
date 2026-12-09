@@ -91,7 +91,7 @@ namespace akathisia
                 if (Has(args, "--set-desk"))
                 {
                     Mode m; int rc;
-                    Say(Disp.Apply(cr.DeskW, cr.DeskH, cr.DeskHz, false, out m, out rc)
+                    Say(Disp.Apply(cr.DeskW, cr.DeskH, cr.DeskHz, false, true, out m, out rc)
                         ? "已切到电脑 " + Disp.CurrentText()
                         : "切换失败: " + Disp.DescribeErr(rc));
                     return;

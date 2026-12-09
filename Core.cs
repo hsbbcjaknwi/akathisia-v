@@ -430,16 +430,21 @@ namespace akathisia
         [DllImport("user32.dll")]
         static extern int SetDisplayConfig(uint numPaths, [In] DISPLAYCONFIG_PATH_INFO[] paths, uint numModes, [In] DISPLAYCONFIG_MODE_INFO[] modes, uint flags);
 
+        const uint CDS_UPDATEREGISTRY = 0x00000001;
         const uint DM_DISPLAYFIXEDOUTPUT = 0x20000000;
         const uint DMDFO_DEFAULT = 0;
         const uint DMDFO_STRETCH = 1;
         const uint QDC_ONLY_ACTIVE_PATHS = 2;
         const uint SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x00000020;
         const uint SDC_APPLY = 0x00000080;
+        const uint SDC_NO_OPTIMIZATION = 0x00000200;
         const uint SDC_ALLOW_CHANGES = 0x00000400;
         public const uint SCALING_STRETCHED = 3;
 
         static readonly object applyLock = new object();
+        static byte[] nativeTargetData = null;
+        static int nativeTargetW = 0, nativeTargetH = 0;
+        static uint nativeRefreshNum = 0, nativeRefreshDen = 0;
 
         public static bool Current(out Mode m)
         {
@@ -564,6 +569,11 @@ namespace akathisia
 
         public static bool Apply(int w, int h, int hz, bool stretch, out Mode applied, out int rc)
         {
+            return Apply(w, h, hz, stretch, stretch, out applied, out rc);
+        }
+
+        public static bool Apply(int w, int h, int hz, bool stretch, bool persistRegistry, out Mode applied, out int rc)
+        {
             applied = new Mode { W = w, H = h, Hz = hz };
             rc = -2;
             lock (applyLock)
@@ -576,17 +586,26 @@ namespace akathisia
                 applied.Hz = (int)d.dmDisplayFrequency;
                 d.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
                 uint baseFields = 0x40000 | 0x80000 | 0x100000 | 0x400000;
+                uint cdsFlags = persistRegistry ? CDS_UPDATEREGISTRY : 0u;
                 bool wantFixedOut = stretch && (((d.dmFields & DM_DISPLAYFIXEDOUTPUT) != 0) || d.dmDisplayFixedOutput == DMDFO_STRETCH);
                 if (wantFixedOut)
                 {
                     d.dmDisplayFixedOutput = DMDFO_STRETCH;
                     d.dmFields = baseFields | DM_DISPLAYFIXEDOUTPUT;
-                    rc = ChangeDisplaySettingsEx(null, ref d, IntPtr.Zero, 0, IntPtr.Zero);
+                    rc = ChangeDisplaySettingsEx(null, ref d, IntPtr.Zero, cdsFlags, IntPtr.Zero);
                     if (rc == 0) return true;
+                    if (persistRegistry && rc == -3)
+                    {
+                        rc = ChangeDisplaySettingsEx(null, ref d, IntPtr.Zero, 0, IntPtr.Zero);
+                        if (rc == 0) return true;
+                    }
                 }
                 d.dmDisplayFixedOutput = DMDFO_DEFAULT;
                 d.dmFields = baseFields;
-                rc = ChangeDisplaySettingsEx(null, ref d, IntPtr.Zero, 0, IntPtr.Zero);
+                rc = ChangeDisplaySettingsEx(null, ref d, IntPtr.Zero, cdsFlags, IntPtr.Zero);
+                if (rc == 0) return true;
+                if (persistRegistry && rc == -3)
+                    rc = ChangeDisplaySettingsEx(null, ref d, IntPtr.Zero, 0, IntPtr.Zero);
                 return rc == 0;
             }
         }
@@ -636,29 +655,117 @@ namespace akathisia
             return s == 0 ? "未知" : ("代码 " + s);
         }
 
-        public static bool EnsureStretchedScaling(out uint prevScaling, out bool changed)
+        public static void CaptureNativeTarget(int expectedDeskW, int expectedDeskH)
         {
-            prevScaling = 0;
-            changed = false;
             lock (applyLock)
             {
                 try
                 {
                     uint np, nm;
-                    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0 || np == 0) return false;
+                    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0 || np == 0) return;
                     DISPLAYCONFIG_PATH_INFO[] paths = new DISPLAYCONFIG_PATH_INFO[np];
                     DISPLAYCONFIG_MODE_INFO[] modes = new DISPLAYCONFIG_MODE_INFO[nm];
-                    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero) != 0 || np == 0) return false;
+                    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero) != 0 || np == 0) return;
                     int pi = FindPrimaryPathIndex(paths, modes);
-                    if (pi < 0) return false;
+                    if (pi < 0) return;
+                    uint tIdx = paths[pi].targetInfo.modeInfoIdx;
+                    if (tIdx >= (uint)modes.Length || modes[tIdx].infoType != 2 || modes[tIdx].data == null || modes[tIdx].data.Length < 48) return;
+                    int tw = BitConverter.ToInt32(modes[tIdx].data, 24);
+                    int th = BitConverter.ToInt32(modes[tIdx].data, 28);
+                    if (tw <= 0 || th <= 0) return;
+                    if (nativeTargetData == null || (tw == expectedDeskW && th == expectedDeskH) || tw > nativeTargetW)
+                    {
+                        byte[] copy = new byte[48];
+                        Buffer.BlockCopy(modes[tIdx].data, 0, copy, 0, 48);
+                        nativeTargetData = copy;
+                        nativeTargetW = tw;
+                        nativeTargetH = th;
+                        nativeRefreshNum = paths[pi].targetInfo.refreshRate.Numerator;
+                        nativeRefreshDen = paths[pi].targetInfo.refreshRate.Denominator;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        public static bool EnsureStretchedScaling(out uint prevScaling, out bool changed)
+        {
+            string diag;
+            return EnsureStretchedScaling(0, 0, out prevScaling, out changed, out diag);
+        }
+
+        public static bool EnsureStretchedScaling(int gameW, int gameH, out uint prevScaling, out bool changed, out string diag)
+        {
+            prevScaling = 0;
+            changed = false;
+            diag = "CCD=unavailable";
+            lock (applyLock)
+            {
+                try
+                {
+                    uint np, nm;
+                    int r1 = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm);
+                    if (r1 != 0 || np == 0) { diag = "CCD sizeErr=" + r1; return false; }
+                    DISPLAYCONFIG_PATH_INFO[] paths = new DISPLAYCONFIG_PATH_INFO[np];
+                    DISPLAYCONFIG_MODE_INFO[] modes = new DISPLAYCONFIG_MODE_INFO[nm];
+                    int r2 = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero);
+                    if (r2 != 0 || np == 0) { diag = "CCD queryErr=" + r2; return false; }
+                    int pi = FindPrimaryPathIndex(paths, modes);
+                    if (pi < 0) { diag = "CCD noPrimary"; return false; }
+
                     prevScaling = paths[pi].targetInfo.scaling;
-                    if (prevScaling == SCALING_STRETCHED) return true;
+                    uint sIdx = paths[pi].sourceInfo.modeInfoIdx;
+                    uint tIdx = paths[pi].targetInfo.modeInfoIdx;
+                    int srcW = 0, srcH = 0, tgtW = 0, tgtH = 0;
+                    if (sIdx < (uint)modes.Length && modes[sIdx].infoType == 1 && modes[sIdx].data != null && modes[sIdx].data.Length >= 8)
+                    {
+                        srcW = BitConverter.ToInt32(modes[sIdx].data, 0);
+                        srcH = BitConverter.ToInt32(modes[sIdx].data, 4);
+                    }
+                    if (tIdx < (uint)modes.Length && modes[tIdx].infoType == 2 && modes[tIdx].data != null && modes[tIdx].data.Length >= 32)
+                    {
+                        tgtW = BitConverter.ToInt32(modes[tIdx].data, 24);
+                        tgtH = BitConverter.ToInt32(modes[tIdx].data, 28);
+                    }
+
+                    bool needTargetFix = (nativeTargetData != null && nativeTargetW > 0 && (tgtW != nativeTargetW || tgtH != nativeTargetH) && (gameW <= 0 || nativeTargetW != gameW || nativeTargetH != gameH));
+                    bool needScaleFix = (prevScaling != SCALING_STRETCHED);
+                    if (!needTargetFix && !needScaleFix)
+                    {
+                        diag = "CCD SRC=" + srcW + "x" + srcH + " TGT=" + tgtW + "x" + tgtH + " SC=" + ScalingName(prevScaling) + " (OK)";
+                        return true;
+                    }
+
+                    if (gameW > 0 && gameH > 0 && sIdx < (uint)modes.Length && modes[sIdx].infoType == 1 && modes[sIdx].data != null && modes[sIdx].data.Length >= 8)
+                    {
+                        Buffer.BlockCopy(BitConverter.GetBytes(gameW), 0, modes[sIdx].data, 0, 4);
+                        Buffer.BlockCopy(BitConverter.GetBytes(gameH), 0, modes[sIdx].data, 4, 4);
+                    }
+                    if (needTargetFix && tIdx < (uint)modes.Length && modes[tIdx].infoType == 2 && modes[tIdx].data != null && modes[tIdx].data.Length >= 48)
+                    {
+                        Buffer.BlockCopy(nativeTargetData, 0, modes[tIdx].data, 0, 48);
+                        if (nativeRefreshDen > 0)
+                        {
+                            paths[pi].targetInfo.refreshRate.Numerator = nativeRefreshNum;
+                            paths[pi].targetInfo.refreshRate.Denominator = nativeRefreshDen;
+                        }
+                    }
                     paths[pi].targetInfo.scaling = SCALING_STRETCHED;
-                    int rc = SetDisplayConfig(np, paths, nm, modes, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
-                    if (rc == 0) { changed = true; return true; }
+
+                    // 优先不用 SDC_ALLOW_CHANGES，避免系统把 1568x1080 源分辨率擅自改回 1920x1080
+                    int rc = SetDisplayConfig(np, paths, nm, modes, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_NO_OPTIMIZATION);
+                    if (rc != 0)
+                        rc = SetDisplayConfig(np, paths, nm, modes, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG);
+                    if (rc == 0)
+                    {
+                        changed = true;
+                        diag = "CCD SRC=" + srcW + "x" + srcH + " TGT=" + tgtW + "x" + tgtH + (needTargetFix ? ("->" + nativeTargetW + "x" + nativeTargetH) : "") + " SC=" + ScalingName(prevScaling) + "->全屏拉伸";
+                        return true;
+                    }
+                    diag = "CCD SRC=" + srcW + "x" + srcH + " TGT=" + tgtW + "x" + tgtH + " SC=" + ScalingName(prevScaling) + " setRc=" + rc;
                     return false;
                 }
-                catch { return false; }
+                catch (Exception ex) { diag = "CCD ex=" + ex.Message; return false; }
             }
         }
 
@@ -678,7 +785,10 @@ namespace akathisia
                     if (pi < 0) return false;
                     if (paths[pi].targetInfo.scaling == targetScaling) return true;
                     paths[pi].targetInfo.scaling = targetScaling;
-                    return SetDisplayConfig(np, paths, nm, modes, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES) == 0;
+                    int rc = SetDisplayConfig(np, paths, nm, modes, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_NO_OPTIMIZATION);
+                    if (rc != 0)
+                        rc = SetDisplayConfig(np, paths, nm, modes, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG);
+                    return rc == 0;
                 }
                 catch { return false; }
             }
@@ -1207,103 +1317,6 @@ namespace akathisia
         }
     }
 
-    // ================= 窗口几何防吞画面对齐（纯 user32，不打开游戏进程） =================
-    public static class WinFit
-    {
-        [StructLayout(LayoutKind.Sequential)]
-        struct RECT { public int Left, Top, Right, Bottom; }
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct MONITORINFO
-        {
-            public int cbSize;
-            public RECT rcMonitor;
-            public RECT rcWork;
-            public uint dwFlags;
-        }
-
-        [DllImport("user32.dll")]
-        static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll", SetLastError = true)]
-        static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
-        static extern int GetWindowLong(IntPtr hWnd, int nIndex);
-        [DllImport("user32.dll")]
-        static extern bool IsIconic(IntPtr hWnd);
-        [DllImport("user32.dll")]
-        static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint dwFlags);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetMonitorInfoW")]
-        static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
-        [DllImport("user32.dll", SetLastError = true)]
-        static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendNotifyMessageW")]
-        static extern bool SendNotifyMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-        const int GWL_STYLE = -16;
-        const int WS_CAPTION = 0x00C00000;
-        const uint MONITOR_DEFAULTTOPRIMARY = 1;
-        const uint SWP_NOZORDER = 0x0004;
-        const uint SWP_NOACTIVATE = 0x0010;
-        const uint SWP_FRAMECHANGED = 0x0020;
-        const uint SWP_ASYNCWINDOWPOS = 0x4000;
-        const uint WM_DISPLAYCHANGE = 0x007E;
-
-        public static bool AlignForegroundIfGame(string procSpec, int targetW, int targetH, bool allowExpand, out string detail)
-        {
-            detail = "";
-            try
-            {
-                uint fgPid;
-                if (!Proc.IsForegroundMatch(procSpec, out fgPid)) return false;
-                IntPtr fg = GetForegroundWindow();
-                if (fg == IntPtr.Zero || IsIconic(fg)) return false;
-
-                RECT wr;
-                if (!GetWindowRect(fg, out wr)) return false;
-                int winW = wr.Right - wr.Left;
-                int winH = wr.Bottom - wr.Top;
-                if (winW <= 0 || winH <= 0) return false;
-
-                RECT mon = new RECT { Left = 0, Top = 0, Right = targetW, Bottom = targetH };
-                IntPtr hMon = MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY);
-                if (hMon != IntPtr.Zero)
-                {
-                    MONITORINFO mi = new MONITORINFO();
-                    mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
-                    if (GetMonitorInfo(hMon, ref mi))
-                    {
-                        int mw = mi.rcMonitor.Right - mi.rcMonitor.Left;
-                        int mh = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
-                        if (mw > 0 && mh > 0) mon = mi.rcMonitor;
-                    }
-                }
-
-                int monW = mon.Right - mon.Left;
-                int monH = mon.Bottom - mon.Top;
-                if (monW <= 0 || monH <= 0) return false;
-
-                int style = GetWindowLong(fg, GWL_STYLE);
-                bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
-                bool isOverflow = winW > monW + 2 || winH > monH + 2
-                    || wr.Left < mon.Left - 2 || wr.Top < mon.Top - 2
-                    || wr.Right > mon.Right + 2 || wr.Bottom > mon.Bottom + 2;
-                bool isMisaligned = wr.Left != mon.Left || wr.Top != mon.Top || winW != monW || winH != monH;
-
-                bool needAlign = isOverflow
-                    || (!hasCaption && isMisaligned && (allowExpand || winW >= monW - 4 || winH >= monH - 4 || wr.Left != mon.Left || wr.Top != mon.Top));
-                if (!needAlign) return false;
-
-                SetWindowPos(fg, IntPtr.Zero, mon.Left, mon.Top, monW, monH,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
-                IntPtr lParam = (IntPtr)(((monH & 0xFFFF) << 16) | (monW & 0xFFFF));
-                SendNotifyMessage(fg, WM_DISPLAYCHANGE, (IntPtr)32, lParam);
-                detail = winW + "x" + winH + "@(" + wr.Left + "," + wr.Top + ") -> " + monW + "x" + monH;
-                return true;
-            }
-            catch { return false; }
-        }
-    }
-
     // ================= 引擎 =================
     public class Engine
     {
@@ -1369,34 +1382,83 @@ namespace akathisia
             Log.W("引擎启动 | 桌面 " + cfg.DeskW + "x" + cfg.DeskH + "@" + cfg.DeskHz + " | 游戏 " + cfg.GameW + "x" + cfg.GameH + "@" + cfg.GameHz);
             Log.W("设备策略 " + cfg.DeviceMode + " | 焦点模式 " + cfg.FocusMode + " | 进程 " + cfg.GameProc);
             Log.W("显卡 " + Gpu.Describe() + " | 游戏模式 " + cfg.GameW + "x" + cfg.GameH + (Gpu.Standard(cfg.GameW, cfg.GameH) ? " · 标准模式" : " · 非标准模式"));
-            Log.W("全屏/窗口化防吞拉伸 " + (cfg.StretchFix != 0 ? "已开启（DMDFO_STRETCH + CCD铺满 + 窗口对齐）" : "已关闭"));
+            Log.W("全屏/窗口化防吞拉伸 " + (cfg.StretchFix != 0 ? "已开启（系统级注册表同步 + DMDFO_STRETCH + 启动预切换）" : "已关闭"));
+            Disp.CaptureNativeTarget(cfg.DeskW, cfg.DeskH);
             if (Gpu.NeedsBoost(cfg.GameW, cfg.GameH, cfg.NvBoost))
                 Log.W("强化切换已启用（" + (cfg.NvBoost == 1 ? "手动强制" : "N 卡自动") + " · 引导 3000ms + 4 次重试 + 二次校验）");
 
             bool inGame = false;
+            bool wasGameRunning = Proc.PidOf(cfg.GameProc) != 0;
             int strikes = 0;
             int extReapplyCount = 0;
             DateTime wantSince = DateTime.MinValue;
             DateTime settle = DateTime.MinValue, cool = DateTime.MinValue;
-            DateTime lastAlignCheck = DateTime.MinValue;
+            DateTime lastProcProbe = DateTime.UtcNow;
+            DateTime preSwitchGraceUntil = DateTime.MinValue;
+            DateTime lastCcdCheck = DateTime.MinValue;
 
             while (!stop)
             {
                 cfg = C;
                 try
                 {
+                    DateTime now = DateTime.UtcNow;
                     bool want;
                     if (cfg.FocusMode != 0)
                     {
                         uint fgPid;
                         want = Proc.IsForegroundMatch(cfg.GameProc, out fgPid);
+                        if (want)
+                        {
+                            wasGameRunning = true;
+                            preSwitchGraceUntil = DateTime.MinValue;
+                        }
+                        else if (cfg.StretchFix != 0 && !inGame && (now - lastProcProbe).TotalMilliseconds >= 1500)
+                        {
+                            lastProcProbe = now;
+                            bool aliveNow = Proc.PidOf(cfg.GameProc) != 0;
+                            if (!wasGameRunning && aliveNow && now >= cool)
+                            {
+                                wasGameRunning = true;
+                                LastAction = "游戏启动预切换";
+                                Log.W("动作: 检测到游戏启动，提前切至拉伸模式");
+                                if (EnterGame(cfg))
+                                {
+                                    inGame = true;
+                                    InGameMode = true;
+                                    strikes = 0;
+                                    preSwitchGraceUntil = DateTime.UtcNow.AddSeconds(12);
+                                    settle = DateTime.UtcNow.AddMilliseconds(Math.Max(1500, cfg.SettleMs));
+                                    Fire();
+                                    if (WaitMs(cfg.PollMs)) break;
+                                    continue;
+                                }
+                            }
+                            else if (!aliveNow)
+                            {
+                                wasGameRunning = false;
+                            }
+                        }
+                        if (!want && inGame && preSwitchGraceUntil != DateTime.MinValue && now < preSwitchGraceUntil)
+                        {
+                            // 若启动期间进程提前退出，立即结束宽限期并还原桌面
+                            if ((now - lastProcProbe).TotalMilliseconds >= 1500)
+                            {
+                                lastProcProbe = now;
+                                if (Proc.PidOf(cfg.GameProc) == 0)
+                                {
+                                    preSwitchGraceUntil = DateTime.MinValue;
+                                    wasGameRunning = false;
+                                }
+                            }
+                            if (preSwitchGraceUntil != DateTime.MinValue) want = true;
+                        }
                     }
                     else
                     {
                         want = Proc.PidOf(cfg.GameProc) != 0;
                     }
 
-                    DateTime now = DateTime.UtcNow;
                     if (want != inGame)
                     {
                         if (wantSince == DateTime.MinValue) wantSince = now;
@@ -1404,11 +1466,13 @@ namespace akathisia
                         if (elapsedMs >= cfg.FocusDebounceMs && now >= settle && now >= cool)
                         {
                             bool alive = want || Proc.PidOf(cfg.GameProc) != 0;
+                            wasGameRunning = alive;
+                            preSwitchGraceUntil = DateTime.MinValue;
                             LastAction = want ? (cfg.FocusMode != 0 ? "焦点回到游戏" : "游戏启动") : (alive ? "切出游戏" : "游戏退出");
                             Log.W("动作: " + LastAction);
                             bool ok = want ? EnterGame(cfg) : ExitGame(cfg);
                             if (stop) break;
-                            if (ok) { inGame = want; InGameMode = want; strikes = 0; }
+                            if (ok) { inGame = want; InGameMode = want; strikes = 0; extReapplyCount = 0; }
                             else
                             {
                                 strikes++;
@@ -1431,7 +1495,8 @@ namespace akathisia
                     }
 
                     Mode target = hasActiveGameMode ? activeGameMode : new Mode { W = cfg.GameW, H = cfg.GameH, Hz = cfg.GameHz };
-                    if (inGame && DateTime.UtcNow >= settle)
+                    // 仅在仍处于游戏态(want==true)时校验外部改动，避免切出桌面瞬间误重切导致二次闪屏
+                    if (inGame && want && DateTime.UtcNow >= settle)
                     {
                         if (!Disp.IsAt(target.W, target.H, target.Hz))
                         {
@@ -1449,32 +1514,25 @@ namespace akathisia
                                 {
                                     cool = DateTime.UtcNow.AddSeconds(cfg.CooldownSec);
                                     extReapplyCount = 0;
-                                    Log.W("模式反复被游戏重置，暂停重切 " + cfg.CooldownSec + " 秒（建议检查游戏内刷新率或改用窗口化全屏）");
+                                    Log.W("模式反复被游戏重置，暂停重切 " + cfg.CooldownSec + " 秒");
                                 }
                             }
                         }
                         else
                         {
                             extReapplyCount = 0;
-                            if (cfg.StretchFix != 0 && (DateTime.UtcNow - lastAlignCheck).TotalMilliseconds >= 2000)
+                            if (cfg.StretchFix != 0 && (DateTime.UtcNow - lastCcdCheck).TotalMilliseconds >= 2500)
                             {
-                                lastAlignCheck = DateTime.UtcNow;
+                                lastCcdCheck = DateTime.UtcNow;
                                 if (target.W != cfg.DeskW || target.H != cfg.DeskH)
                                 {
-                                    uint curSc = Disp.GetPrimaryScaling();
-                                    if (curSc != 0 && curSc != Disp.SCALING_STRETCHED)
+                                    uint prevSc; bool scChanged; string ccdDiag;
+                                    if (Disp.EnsureStretchedScaling(target.W, target.H, out prevSc, out scChanged, out ccdDiag) && scChanged)
                                     {
-                                        uint prevSc; bool scChanged;
-                                        if (Disp.EnsureStretchedScaling(out prevSc, out scChanged) && scChanged)
-                                        {
-                                            if (!didChangeScaling) { savedDesktopScaling = prevSc; didChangeScaling = true; }
-                                            Log.W("CCD 缩放已重新锁定全屏拉伸（原: " + Disp.ScalingName(prevSc) + "）");
-                                        }
+                                        if (!didChangeScaling) { savedDesktopScaling = prevSc; didChangeScaling = true; }
+                                        Log.W("CCD 巡检修正: " + ccdDiag);
                                     }
                                 }
-                                string alignDetail;
-                                if (WinFit.AlignForegroundIfGame(cfg.GameProc, target.W, target.H, true, out alignDetail))
-                                    Log.W("防吞画面窗口对齐: " + alignDetail);
                             }
                         }
                     }
@@ -1491,20 +1549,13 @@ namespace akathisia
             if (stop || cfg.StretchFix == 0) return;
             if (applied.W != cfg.DeskW || applied.H != cfg.DeskH)
             {
-                uint prevSc; bool scChanged;
-                if (Disp.EnsureStretchedScaling(out prevSc, out scChanged) && scChanged)
+                uint prevSc; bool scChanged; string ccdDiag;
+                if (Disp.EnsureStretchedScaling(applied.W, applied.H, out prevSc, out scChanged, out ccdDiag) && scChanged)
                 {
                     if (!didChangeScaling) { savedDesktopScaling = prevSc; didChangeScaling = true; }
-                    Log.W("CCD 缩放 -> 全屏拉伸（原: " + Disp.ScalingName(prevSc) + "）");
+                    Log.W("CCD 缩放锁定: " + ccdDiag);
                 }
             }
-            if (WaitMs(200)) return;
-            string detail;
-            if (WinFit.AlignForegroundIfGame(cfg.GameProc, applied.W, applied.H, true, out detail))
-                Log.W("防吞画面窗口对齐: " + detail);
-            if (WaitMs(350)) return;
-            if (WinFit.AlignForegroundIfGame(cfg.GameProc, applied.W, applied.H, true, out detail))
-                Log.W("防吞画面二次对齐: " + detail);
         }
 
         bool ApplyGame(Cfg cfg)
@@ -1542,7 +1593,7 @@ namespace akathisia
                 if (stop) return false;
                 int prepHz = cfg.PrepareHz > 0 ? cfg.PrepareHz : cfg.GameHz;
                 Mode prepApplied; int prepRc;
-                if (Disp.Apply(cfg.PrepareW, cfg.PrepareH, prepHz, stretch, out prepApplied, out prepRc))
+                if (Disp.Apply(cfg.PrepareW, cfg.PrepareH, prepHz, stretch, false, out prepApplied, out prepRc))
                 {
                     Log.W("引导 -> " + prepApplied.W + "x" + prepApplied.H + "@" + prepApplied.Hz + (boost ? "（N 卡强化 " + wait + "ms）" : ""));
                     if (WaitMs(wait)) return false;
@@ -1562,7 +1613,15 @@ namespace akathisia
                 if (applied.Hz != cfg.GameHz)
                     Log.W("提示: 未找到 " + cfg.GameHz + "Hz，已回退到 " + applied.W + "x" + applied.H + "@" + applied.Hz);
 
-                if (WaitMs(verify)) return false;
+                int checkWait = boost ? verify : Math.Min(verify, 180);
+                if (WaitMs(checkWait)) return false;
+                if (!Disp.IsAt(applied.W, applied.H, applied.Hz))
+                {
+                    if (!boost && verify > checkWait)
+                    {
+                        if (WaitMs(verify - checkWait)) return false;
+                    }
+                }
                 if (!Disp.IsAt(applied.W, applied.H, applied.Hz))
                 {
                     Log.W("校验未过 " + Disp.CurrentText() + "，重试 " + (i + 1));
@@ -1620,7 +1679,8 @@ namespace akathisia
                 Dev.Enable(id);
                 Thread.Sleep(Math.Min(cfg.DeviceSettleMs, 800));
             }
-            Disp.Apply(cur.W, cur.H, cur.Hz);
+            Mode rbApplied; int rbRc;
+            Disp.Apply(cur.W, cur.H, cur.Hz, false, true, out rbApplied, out rbRc);
             return false;
         }
 
@@ -1641,7 +1701,7 @@ namespace akathisia
             for (int i = 0; i <= cfg.RetryCount; i++)
             {
                 if (stop) return false;
-                if (Disp.Apply(cfg.DeskW, cfg.DeskH, cfg.DeskHz, false, out applied, out rc)) break;
+                if (Disp.Apply(cfg.DeskW, cfg.DeskH, cfg.DeskHz, false, true, out applied, out rc)) break;
                 if (WaitMs(500)) return false;
             }
             if (didChangeScaling)
@@ -1696,18 +1756,13 @@ namespace akathisia
             }
             Mode applied;
             int rc;
-            if (Disp.Apply(cfg.DeskW, cfg.DeskH, cfg.DeskHz, false, out applied, out rc))
+            if (Disp.Apply(cfg.DeskW, cfg.DeskH, cfg.DeskHz, false, true, out applied, out rc))
             {
                 if (didChangeScaling)
                 {
                     Disp.RestoreScaling(savedDesktopScaling);
                     didChangeScaling = false;
                     savedDesktopScaling = 0;
-                }
-                if (cfg.StretchFix != 0)
-                {
-                    string detail;
-                    WinFit.AlignForegroundIfGame(cfg.GameProc, applied.W, applied.H, true, out detail);
                 }
                 Log.W((force ? "手动恢复 -> " : "已恢复桌面 -> ") + Disp.CurrentText());
             }
