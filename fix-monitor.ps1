@@ -1,23 +1,31 @@
 ﻿# akathisia-v 监视器设备修复
 # 用途：把被禁用的监视器设备重新启用（problem=22 / CM_PROB_DISABLED）
 param(
-    [string]$InstanceId = ""
+    [string]$InstanceId = "",
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Continue"
+
+function Pause-IfNeeded {
+    if (-not $NoPause) { Read-Host "按回车退出" | Out-Null }
+}
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) {
     Write-Host "需要管理员权限，正在弹出 UAC 提权..." -ForegroundColor Yellow
     try {
-        $a = @("-NoProfile","-ExecutionPolicy","Bypass","-NoExit","-File",$PSCommandPath)
-        if ($InstanceId) { $a += @("-InstanceId", $InstanceId) }
+        $qPath = '"' + ($PSCommandPath -replace '"', '\"') + '"'
+        $a = @("-NoProfile","-ExecutionPolicy","Bypass","-NoExit","-File",$qPath)
+        if ($InstanceId) { $a += @("-InstanceId", ('"' + ($InstanceId -replace '"', '\"') + '"')) }
+        if ($NoPause) { $a += "-NoPause" }
         Start-Process powershell -Verb RunAs -ArgumentList $a
     } catch {
         Write-Host "提权被取消。请右键本文件 -> 以管理员身份运行。" -ForegroundColor Red
-        Read-Host "按回车退出"
+        Pause-IfNeeded
+        exit 1
     }
-    exit
+    exit 0
 }
 
 Write-Host ""
@@ -37,10 +45,11 @@ if ($targets.Count -eq 0) {
 if ($targets.Count -eq 0) {
     Write-Host "所有监视器设备当前状态正常，无需修复。" -ForegroundColor Green
     Get-PnpDevice -Class Monitor -ErrorAction SilentlyContinue | Select-Object Status, Problem, FriendlyName, InstanceId | Format-List
-    Read-Host "按回车退出"
+    Pause-IfNeeded
     exit 0
 }
 
+if (-not ("CfgFix" -as [type])) {
 Add-Type -ErrorAction SilentlyContinue @"
 using System;
 using System.Runtime.InteropServices;
@@ -62,6 +71,7 @@ public class CfgFix {
     }
 }
 "@
+}
 
 $allOk = $true
 foreach ($dev in $targets) {
@@ -92,9 +102,9 @@ Write-Host "[4/4] 显示器 EDID 读取（能读到说明 DDC 通信恢复正常
 $ids = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue
 if ($ids) {
     foreach ($m in $ids) {
-        $mfg = ($m.ManufacturerName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ }) -join ""
-        $nm  = ($m.UserFriendlyName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ }) -join ""
-        $sn  = ($m.SerialNumberID  | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ }) -join ""
+        $mfg = if ($m.ManufacturerName) { ($m.ManufacturerName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ }) -join "" } else { "" }
+        $nm  = if ($m.UserFriendlyName) { ($m.UserFriendlyName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ }) -join "" } else { "" }
+        $sn  = if ($m.SerialNumberID)   { ($m.SerialNumberID   | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ }) -join "" } else { "" }
         Write-Host ("      厂商=" + $mfg + "  型号=" + $nm + "  序列号=" + $sn)
     }
 } else {
@@ -110,4 +120,5 @@ if ($allOk) {
     Write-Host "  设备管理器 -> 监视器 -> 通用即插即用监视器 -> 右键 -> 启用设备"
 }
 Write-Host ""
-Read-Host "按回车退出"
+Pause-IfNeeded
+exit $(if ($allOk) { 0 } else { 1 })

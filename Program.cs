@@ -18,6 +18,7 @@ namespace akathisia
 
         static bool Has(string[] a, string k)
         {
+            if (a == null) return false;
             for (int i = 0; i < a.Length; i++)
                 if (a[i] != null && string.Equals(a[i], k, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
@@ -35,8 +36,9 @@ namespace akathisia
         }
 
         [STAThread]
-        static void Main(string[] args)
+        static int Main(string[] args)
         {
+            if (args == null) args = new string[0];
             ActivateMsgId = RegisterWindowMessage("akathisia_v_activate_v1");
             bool argMin = Has(args, "--minimized");
             bool hasTabArg = false;
@@ -66,14 +68,14 @@ namespace akathisia
                 PrintLine("  --set-game    立即切到配置的游戏分辨率");
                 PrintLine("  --autosetup   仅生成默认配置文件并退出");
                 PrintLine("  --version     显示版本号");
-                return;
+                return 0;
             }
 
             if (Has(args, "--version") || Has(args, "-v"))
             {
                 try { AttachConsole(-1); } catch { }
                 PrintLine(AppMeta.Name + " " + AppMeta.Ver + " (" + AppMeta.BuildDate + ")");
-                return;
+                return 0;
             }
 
             if (Has(args, "--set-desk") || Has(args, "--set-game") || Has(args, "--status") || Has(args, "--fg") || Has(args, "--autosetup"))
@@ -83,30 +85,32 @@ namespace akathisia
                 if (Has(args, "--autosetup"))
                 {
                     string err;
-                    Say(cr.TrySave(out err)
+                    bool saved = cr.TrySave(out err);
+                    Say(saved
                         ? "配置已写入 " + Cfg.IniPath + " (电脑 " + cr.DeskW + "x" + cr.DeskH + "@" + cr.DeskHz + " | 游戏 " + cr.GameW + "x" + cr.GameH + "@" + cr.GameHz + ")"
                         : "配置写入失败: " + err);
-                    return;
+                    return saved ? 0 : 1;
                 }
                 if (Has(args, "--set-desk"))
                 {
                     Mode m; int rc;
-                    Say(Disp.Apply(cr.DeskW, cr.DeskH, cr.DeskHz, false, true, out m, out rc)
-                        ? "已切到电脑 " + Disp.CurrentText()
-                        : "切换失败: " + Disp.DescribeErr(rc));
-                    return;
+                    bool ok = Disp.Apply(cr.DeskW, cr.DeskH, cr.DeskHz, false, true, out m, out rc);
+                    Say(ok ? "已切到电脑 " + Disp.CurrentText() : "切换失败: " + Disp.DescribeErr(rc));
+                    return ok ? 0 : 1;
                 }
                 if (Has(args, "--set-game"))
                 {
                     Mode m; int rc;
+                    if (cr.StretchFix != 0) Disp.CaptureNativeTarget(cr.DeskW, cr.DeskH);
                     bool ok = Disp.Apply(cr.GameW, cr.GameH, cr.GameHz, cr.StretchFix != 0, out m, out rc);
                     if (ok && cr.StretchFix != 0 && (m.W != cr.DeskW || m.H != cr.DeskH))
                     {
-                        uint prevSc; bool scChanged;
-                        Disp.EnsureStretchedScaling(out prevSc, out scChanged);
+                        uint prevSc; bool scChanged; string diag;
+                        if (Disp.EnsureStretchedScaling(m.W, m.H, out prevSc, out scChanged, out diag) && scChanged)
+                            Say("CCD 缩放锁定: " + diag);
                     }
                     Say(ok ? "已切到游戏 " + Disp.CurrentText() : "切换失败: " + Disp.DescribeErr(rc));
-                    return;
+                    return ok ? 0 : 1;
                 }
                 if (Has(args, "--status"))
                 {
@@ -122,7 +126,7 @@ namespace akathisia
                     Say("监视器   : " + (id0 == null ? "未找到" : id0));
                     Say("设备状态 : problem=" + (id0 == null ? 0 : (int)Dev.Problem(id0)));
                     Say("设备策略 : " + cr.DeviceMode);
-                    return;
+                    return 0;
                 }
                 if (Has(args, "--fg"))
                 {
@@ -132,7 +136,7 @@ namespace akathisia
                     Say("前台窗口 : " + Proc.ForegroundText());
                     Say("游戏进程 : " + (pid0 == 0 ? "未运行" : cr.GameProc + " pid=" + pid0));
                     Say("判定     : " + (match ? "游戏态" : "电脑态"));
-                    return;
+                    return 0;
                 }
             }
 
@@ -150,13 +154,18 @@ namespace akathisia
             };
 
             bool created = false;
-            using (Mutex mtx = new Mutex(true, "Global\\akathisia_v_single_v1", out created))
+            Mutex mtx = null;
+            try
             {
+                try { mtx = new Mutex(true, "Global\\akathisia_v_single_v1", out created); }
+                catch (UnauthorizedAccessException) { mtx = new Mutex(true, "Local\\akathisia_v_single_v1", out created); }
+                catch (AbandonedMutexException) { created = true; }
+
                 if (!created)
                 {
                     if (!argMin && ActivateMsgId != 0)
                         PostMessage(new IntPtr(0xFFFF), ActivateMsgId, IntPtr.Zero, IntPtr.Zero);
-                    return;
+                    return 0;
                 }
 
                 bool first = !Cfg.Exists();
@@ -167,7 +176,7 @@ namespace akathisia
                 {
                     using (SetupForm s = new SetupForm(c, false))
                     {
-                        if (s.ShowDialog() != DialogResult.OK) return;
+                        if (s.ShowDialog() != DialogResult.OK) return 0;
                     }
                     c = Cfg.Load();
                     startMin = false;
@@ -178,6 +187,15 @@ namespace akathisia
                 }
 
                 Application.Run(new MainForm(c, startMin));
+                return 0;
+            }
+            finally
+            {
+                if (mtx != null)
+                {
+                    if (created) { try { mtx.ReleaseMutex(); } catch { } }
+                    mtx.Dispose();
+                }
             }
         }
     }
